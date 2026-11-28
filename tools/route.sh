@@ -3,7 +3,7 @@
 # matching PPSSPP step list to out/route.steps (for tools/play.sh). Run on moonfall.
 cd "$(dirname "$0")/.." && gcc -O1 -g -Wall -Wno-misleading-indentation -fsanitize=address,undefined -o host/bitsy-host host/host_main.c src/bitsy.c -lm && mkdir -p out/host
 export ASAN_OPTIONS=detect_leaks=0 BITSY_EMU_STEPS=out/route.steps
-./host/bitsy-host data/game.bitsy data/font.txt out/host \
+./host/bitsy-host data/pines/game.bitsy data/pines/font.txt out/host \
   w:3600 s:01-title a a w:800 s:02-first-room \
   go:9,13:talk w:3000 s:03-dialog-dog skip \
   go:14,7 s:04-before-exit go:15,7 w:400 s:05-after-exit \

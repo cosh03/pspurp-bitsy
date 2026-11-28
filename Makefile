@@ -1,6 +1,6 @@
 # Bitsy player for the PSP (pspdev toolchain: export PSPDEV, PATH=$PSPDEV/bin:$PATH; then make)
 TARGET = bitsy
-OBJS = src/bitsy.o psp/main.o
+OBJS = src/bitsy.o psp/main.o psp/audio.o
 
 OPT ?= -O2 -g
 CFLAGS = $(OPT) -G0 -Wall -Wno-unused -Wno-misleading-indentation -std=gnu99 -MMD -MP
@@ -14,8 +14,9 @@ LDFLAGS = -Wl,-u,sceKernelCreateLwMutex,-u,sceKernelDeleteLwMutex,-u,sceKernelLo
           -Wl,-u,sceKernelReferSemaStatus,-u,sceKernelReferThreadStatus,-u,sceKernelDeleteThread,-u,sceKernelExitThread \
           -Wl,-u,sceKernelDeleteMsgPipe,-u,sceKernelSendMsgPipe,-u,sceKernelTrySendMsgPipe \
           -Wl,-u,sceKernelReceiveMsgPipe,-u,sceKernelTryReceiveMsgPipe,-u,sceKernelReferMsgPipeStatus \
-          -Wl,-u,sceKernelUtilsMt19937Init,-u,sceKernelUtilsMt19937UInt,-u,sceKernelLibcGettimeofday
-LIBS = -lpspgu -lpspctrl -lpsppower -lpspdebug -lm
+          -Wl,-u,sceKernelUtilsMt19937Init,-u,sceKernelUtilsMt19937UInt,-u,sceKernelLibcGettimeofday \
+          -Wl,-u,sceUtilityGetSystemParamInt
+LIBS = -lpspgu -lpspctrl -lpsppower -lpspdebug -lpspmp3 -lpsputility -lpspaudio -lm
 
 EXTRA_TARGETS = EBOOT.PBP
 PSP_EBOOT_TITLE ?= In the Pines

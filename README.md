@@ -1,14 +1,23 @@
 # bitsy-psp
 
-Native PSP player for Bitsy 6.x games (C, pspsdk + sceGu, no SDL). Early/quick version.
+Native PSP player for Bitsy games (C, pspsdk + sceGu, no SDL). Supports Bitsy 6.x and 7.x/8.x data
+(behaviour follows the 6.1 and 8.7 engines respectively; chosen by `! VER_MAJ` / the version comment).
 
-- `src/bitsy.c` core (world parser, movement, items, exits, endings, dialog script subset,
-  dialog box, renders 256x256), behaviour follows the Bitsy 6.1 engine.
-- `psp/main.c` PSP front end; `host/host_main.c` headless harness (scripted input, PPM shots).
-- `tools/extract.py game.html outdir` writes `game.bitsy` + `font.txt` (put next to EBOOT.PBP).
-  Game data and fonts are not part of this repo.
-- Build: `./sync.sh` (laptop: rsync to the build host + `build.sh` there, import-table check).
-- `tools/route.sh` plays a test route in the harness and writes a PPSSPP step list.
+- `src/bitsy.c` core: world parser, movement, items, exits (+ exit dialogs, transition effects),
+  endings, dialog script (6.x and 8.x parsers; `{pg}` `{exit}` `{end}` `{pal}` `{ava}` `{tune}` `{blip}`,
+  closing effect tags, `{clr n}`), dialog box, tune + blip sound player and a 2-channel pulse synth.
+  Renders 256x256.
+- `psp/main.c` PSP front end; `psp/audio.c` audio thread: optional `music.mp3` streamed through the
+  PSP's hardware MP3 decoder (sceMp3), Bitsy synth mixed on top, SRC channel output.
+- `psp.ini` next to the EBOOT (optional): `hold_delay_ms` (Bitsy: 500), `hold_repeat_ms` (150),
+  `music_volume` (70), `sound_volume` (100).
+- `host/host_main.c` headless harness (scripted input, PPM shots, WAV of the synth, PPSSPP step lists).
+- `tools/extract.py game.html outdir` writes `game.bitsy` + `font.txt` (+ `music.mp3` when the page
+  autoplays an MP3). Game data, fonts and music are not part of this repo (`data/` is ignored).
+- Build: `./sync.sh` (laptop: rsync to the build host + `build.sh` there, import-table check);
+  `tools/kit.sh` builds one EBOOT per game in `data/<game>/`.
+- `tools/route.sh` (In the Pines) and `tools/route-mountain.sh` (The Mountain) play test routes.
+  `test/tune-test.bitsy` is a tiny own test game with a tune.
 
-Missing: exit transition effects, sprite paths, drawings in text, RTL text, custom fonts
-beyond the BITSY FONT text format, sound/tunes (Bitsy 7+), Bitsy 7/8 features.
+Missing: drawings inside text (`{drwt}` ...), `{property}`/locked exits and endings, sprite walking
+paths, right-to-left text, LOREZ text mode, custom fonts in the game data are untested.

@@ -1,6 +1,11 @@
 // Native PSP front end for the Bitsy core: sceGu blit of the 256x256 buffer (1:1, centred on
 // 480x272), vblank pacing, d-pad/analog input, 333 MHz, HOME exits cleanly.
-// The game (game.bitsy) and font (font.txt) are read from the EBOOT's folder.
+// The game (game.bitsy) and font (font.txt) are read from the EBOOT's folder; music.mp3 (optional)
+// is the page's background music; psp.ini (optional) holds settings:
+//   hold_delay_ms=500   hold a direction this long before the avatar starts repeating steps
+//   hold_repeat_ms=150  time between repeated steps
+//   music_volume=70     background MP3 volume, percent
+//   sound_volume=100    Bitsy tune/blip volume, percent
 #include <pspkernel.h>
 #include <pspdisplay.h>
 #include <pspgu.h>
@@ -11,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../src/bitsy.h"
+#include "audio.h"
 
 PSP_MODULE_INFO("BitsyPSP", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -143,6 +149,28 @@ int main(int argc, char* argv[]) {
 	if (!font) fatal("font.txt not found next to EBOOT.PBP");
 	if (bitsy_load(game, font) < 0) fatal(bitsy_error());
 
+	int hold_delay = 500, hold_repeat = 150, music_vol = 70, sound_vol = 100;
+	snprintf(path, sizeof path, "%s/psp.ini", dir);
+	FILE* ini = fopen(path, "r");
+	if (ini) {
+		char line[128], key[64];
+		int v;
+		while (fgets(line, sizeof line, ini)) {
+			if (sscanf(line, " %63[^= ] = %d", key, &v) != 2) continue;
+			if (!strcmp(key, "hold_delay_ms")) hold_delay = v;
+			else if (!strcmp(key, "hold_repeat_ms")) hold_repeat = v;
+			else if (!strcmp(key, "music_volume")) music_vol = v;
+			else if (!strcmp(key, "sound_volume")) sound_vol = v;
+		}
+		fclose(ini);
+	}
+	bitsy_set_hold_timing(hold_delay, hold_repeat);
+	bitsy_set_synth_volume(sound_vol);
+	snprintf(path, sizeof path, "%s/music.mp3", dir);
+	FILE* m = fopen(path, "rb");
+	if (m) fclose(m);
+	psp_audio_start(m ? path : NULL, music_vol);
+
 	sceCtrlSetSamplingCycle(0);
 	sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
 	gu_init();
@@ -160,6 +188,7 @@ int main(int argc, char* argv[]) {
 		bitsy_update(dt, held, pressed);
 		draw();
 	}
+	psp_audio_stop();
 	sceGuTerm();
 	sceKernelExitGame();
 	return 0;

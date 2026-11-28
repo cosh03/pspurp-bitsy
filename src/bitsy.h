@@ -27,6 +27,14 @@ const char* bitsy_cur_room(void);
 void bitsy_player_pos(int* x, int* y);
 int bitsy_dialog_active(void);
 int bitsy_is_ending(void);
+int bitsy_in_transition(void);
 int bitsy_tile_info(int x, int y);
+int bitsy_find_sprite_dialog(const char* dlg, int* x, int* y);
+int bitsy_sound_active(void);
+// hold-to-walk timing (Bitsy: 500 ms before repeating, then every 150 ms)
+void bitsy_set_hold_timing(int delay_ms, int repeat_ms);
+// audio thread: adds Bitsy's two pulse channels to an interleaved stereo s16 buffer
+void bitsy_audio_mix(int16_t* out, int frames, int rate);
+void bitsy_set_synth_volume(int percent);
 
 #endif
