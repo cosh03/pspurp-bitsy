@@ -1,6 +1,10 @@
-// PSP audio: one thread that streams the optional background MP3 (music.mp3 next to the EBOOT,
-// decoded by the PSP's MP3 hardware via sceMp3, read from the memory stick in 64 KB chunks, looped)
-// and mixes Bitsy's two pulse channels on top, then feeds the SRC channel.
+// PSP audio, two threads:
+//  - decoder thread (below the output thread, above the game): owns the music file and sceMp3;
+//    reads the memory stick and decodes into a 2 s PCM ring, then sleeps until there is room.
+//    Memory-stick latency spikes only drain the ring, they never stall the output.
+//  - output thread (highest): takes 2048 frames from the ring (never does file I/O or decoding),
+//    mixes Bitsy's two pulse channels on top with saturation, feeds the SRC channel.
+// Underruns (ring empty while music is on) are counted for bitsy.log.
 #include <pspkernel.h>
 #include <pspaudio.h>
 #include <pspmp3.h>
@@ -10,29 +14,37 @@
 #include "../src/bitsy.h"
 #include "audio.h"
 
-#define BLOCK 1024                // frames per output block (~23 ms at 44.1 kHz)
-#define FIFO_FRAMES 8192
+#define BLOCK 2048                 // frames per output block (~46 ms at 44.1 kHz)
+#define RING_FRAMES (44100 * 2)    // 2 s of decoded music
 
 static unsigned char __attribute__((aligned(64))) mp3_buf[64 * 1024];
 static short __attribute__((aligned(64))) pcm_buf[1152 * 2 * 4];
 static short __attribute__((aligned(64))) out_buf[2][BLOCK * 2];
-static short fifo[FIFO_FRAMES * 2];
-static int fifo_r, fifo_n;
+static short ring[RING_FRAMES * 2];
+static volatile int ring_w, ring_r; // frame indices, written by one side each
 
 static SceUID fd = -1;
 static int mp3 = -1, mp3_channels = 2, rate = 44100;
 static int music_volume = 70; // percent
 static volatile int term;
-static SceUID thread = -1;
+static SceUID out_thread = -1, dec_thread = -1;
 static char status[128] = "audio off";
+static volatile int music_on, music_started;
+PspAudioStats psp_audio_stats;
 
 const char* psp_audio_status(void) { return status; }
+
+static int ring_used(void) { return (ring_w - ring_r + RING_FRAMES) % RING_FRAMES; }
 
 static int fill_stream(void) {
 	SceUChar8* dst; SceInt32 towrite, pos;
 	if (sceMp3GetInfoToAddStreamData(mp3, &dst, &towrite, &pos) < 0) return -1;
+	if (towrite <= 0) return 0;
+	SceUInt32 t0 = sceKernelGetSystemTimeLow();
 	if (sceIoLseek32(fd, pos, PSP_SEEK_SET) < 0) return -1;
 	int r = sceIoRead(fd, dst, towrite);
+	SceUInt32 dt = sceKernelGetSystemTimeLow() - t0;
+	if (dt > psp_audio_stats.max_read_us) psp_audio_stats.max_read_us = dt;
 	if (r < 0) return -1;
 	return sceMp3NotifyAddStreamData(mp3, r);
 }
@@ -63,45 +75,66 @@ static int mp3_open(const char* path) {
 	rate = sceMp3GetSamplingRate(mp3);
 	mp3_channels = sceMp3GetMp3ChannelNum(mp3);
 	if (rate <= 0) rate = 44100;
+	if (mp3_channels < 1) mp3_channels = 2;
 	snprintf(status, sizeof status, "music.mp3 %d Hz %d ch", rate, mp3_channels);
 	return 0;
 }
 
-static int decode_frame(void) {
-	if (sceMp3CheckStreamDataNeeded(mp3) > 0) fill_stream();
-	short* pcm;
-	int bytes = sceMp3Decode(mp3, &pcm);
-	if (bytes <= 0) { sceMp3ResetPlayPosition(mp3); return bytes == 0 ? 0 : -1; }
-	int frames = bytes / (2 * mp3_channels);
-	for (int i = 0; i < frames && fifo_n < FIFO_FRAMES; i++) {
-		int w = (fifo_r + fifo_n) % FIFO_FRAMES;
-		short l = pcm[i * mp3_channels], r = mp3_channels > 1 ? pcm[i * mp3_channels + 1] : l;
-		fifo[w * 2] = l * music_volume / 100;
-		fifo[w * 2 + 1] = r * music_volume / 100;
-		fifo_n++;
+// decoder thread: keep the PCM ring full
+static int decoder_main(SceSize args, void* argp) {
+	int bad = 0;
+	while (!term && mp3 >= 0) {
+		if (RING_FRAMES - 1 - ring_used() < 1152) { sceKernelDelayThread(10000); continue; }
+		if (sceMp3CheckStreamDataNeeded(mp3) > 0) fill_stream();
+		short* pcm;
+		SceUInt32 t0 = sceKernelGetSystemTimeLow();
+		int bytes = sceMp3Decode(mp3, &pcm);
+		SceUInt32 dt = sceKernelGetSystemTimeLow() - t0;
+		if (dt > psp_audio_stats.max_decode_us) psp_audio_stats.max_decode_us = dt;
+		if (bytes <= 0) {
+			// end of stream without looping, or an error: restart from the beginning
+			sceMp3ResetPlayPosition(mp3);
+			psp_audio_stats.loops++;
+			if (++bad >= 8) { snprintf(status, sizeof status, "mp3 decode failed (%08x), music off", bytes); music_on = 0; break; }
+			continue;
+		}
+		bad = 0;
+		int frames = bytes / (2 * mp3_channels);
+		int w = ring_w;
+		for (int i = 0; i < frames; i++) {
+			short l = pcm[i * mp3_channels], r = mp3_channels > 1 ? pcm[i * mp3_channels + 1] : l;
+			ring[w * 2] = l * music_volume / 100;
+			ring[w * 2 + 1] = r * music_volume / 100;
+			w = (w + 1) % RING_FRAMES;
+		}
+		ring_w = w; // publish after the data is written
+		psp_audio_stats.decoded_frames += frames;
+		if (!music_started && ring_used() >= BLOCK * 4) music_started = 1;
 	}
-	return frames;
+	return 0;
 }
 
-static int audio_main(SceSize args, void* argp) {
+static int output_main(SceSize args, void* argp) {
 	if (sceAudioSRCChReserve(BLOCK, rate, 2) < 0) { snprintf(status, sizeof status, "sceAudioSRCChReserve failed"); return 0; }
-	int bad = 0, cur = 0;
+	int cur = 0;
 	while (!term) {
-		while (mp3 >= 0 && fifo_n < BLOCK && bad < 8) {
-			int r = decode_frame();
-			if (r <= 0) bad++; else bad = 0;
-		}
-		if (bad >= 8 && mp3 >= 0) { snprintf(status, sizeof status, "mp3 decode failed, music off"); mp3 = -1; }
 		short* o = out_buf[cur];
-		int n = fifo_n < BLOCK ? fifo_n : BLOCK;
-		for (int i = 0; i < n; i++) {
-			o[i * 2] = fifo[fifo_r * 2];
-			o[i * 2 + 1] = fifo[fifo_r * 2 + 1];
-			fifo_r = (fifo_r + 1) % FIFO_FRAMES;
+		int n = 0;
+		if (music_on && music_started) {
+			int avail = ring_used();
+			n = avail < BLOCK ? avail : BLOCK;
+			int r = ring_r;
+			for (int i = 0; i < n; i++) {
+				o[i * 2] = ring[r * 2];
+				o[i * 2 + 1] = ring[r * 2 + 1];
+				r = (r + 1) % RING_FRAMES;
+			}
+			ring_r = r;
+			if (n < BLOCK) psp_audio_stats.underruns++;
 		}
-		fifo_n -= n;
 		memset(o + n * 2, 0, (BLOCK - n) * 4);
-		bitsy_audio_mix(o, BLOCK, rate);
+		bitsy_audio_mix(o, BLOCK, rate); // saturating add
+		psp_audio_stats.blocks++;
 		sceAudioSRCOutputBlocking(PSP_AUDIO_VOLUME_MAX, o);
 		cur ^= 1;
 	}
@@ -111,19 +144,23 @@ static int audio_main(SceSize args, void* argp) {
 
 void psp_audio_start(const char* music_path, int music_vol) {
 	music_volume = music_vol;
-	if (music_path) mp3_open(music_path);
+	if (music_path && mp3_open(music_path) == 0) music_on = 1;
 	term = 0;
-	thread = sceKernelCreateThread("bitsy audio", audio_main, 0x12, 0x4000, PSP_THREAD_ATTR_USER, NULL);
-	if (thread >= 0) sceKernelStartThread(thread, 0, NULL);
+	// game (main) thread is 0x20: output above it, decoder between
+	out_thread = sceKernelCreateThread("bitsy audio out", output_main, 0x12, 0x4000, PSP_THREAD_ATTR_USER, NULL);
+	if (out_thread >= 0) sceKernelStartThread(out_thread, 0, NULL);
+	if (music_on) {
+		dec_thread = sceKernelCreateThread("bitsy mp3", decoder_main, 0x18, 0x8000, PSP_THREAD_ATTR_USER, NULL);
+		if (dec_thread >= 0) sceKernelStartThread(dec_thread, 0, NULL);
+	}
 }
 
 void psp_audio_stop(void) {
-	if (thread < 0) return;
 	term = 1;
 	SceUInt t = 500000;
-	sceKernelWaitThreadEnd(thread, &t);
-	sceKernelDeleteThread(thread);
-	thread = -1;
+	if (dec_thread >= 0) { sceKernelWaitThreadEnd(dec_thread, &t); sceKernelDeleteThread(dec_thread); dec_thread = -1; }
+	t = 500000;
+	if (out_thread >= 0) { sceKernelWaitThreadEnd(out_thread, &t); sceKernelDeleteThread(out_thread); out_thread = -1; }
 	if (mp3 >= 0) { sceMp3ReleaseMp3Handle(mp3); sceMp3TermResource(); mp3 = -1; }
 	if (fd >= 0) { sceIoClose(fd); fd = -1; }
 }

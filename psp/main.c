@@ -2,8 +2,10 @@
 // 480x272), vblank pacing, d-pad/analog input, 333 MHz, HOME exits cleanly.
 // The game (game.bitsy) and font (font.txt) are read from the EBOOT's folder; music.mp3 (optional)
 // is the page's background music; psp.ini (optional) holds settings:
-//   hold_delay_ms=500   hold a direction this long before the avatar starts repeating steps
+//   hold_delay_ms=150   hold a direction this long before the avatar repeats steps
+//                       (PSP default = the repeat time: continuous walking; Bitsy itself uses 500)
 //   hold_repeat_ms=150  time between repeated steps
+// bitsy.log (next to the EBOOT): audio status and underrun counts every 30 s and at exit.
 //   music_volume=70     background MP3 volume, percent
 //   sound_volume=100    Bitsy tune/blip volume, percent
 #include <pspkernel.h>
@@ -27,6 +29,15 @@ PSP_HEAP_SIZE_KB(-1024);
 #define BUF_W 512
 
 static volatile int exit_requested;
+static char log_path[320];
+static void log_stats(const char* when) {
+	FILE* f = fopen(log_path, "a");
+	if (!f) return;
+	PspAudioStats* s = &psp_audio_stats;
+	fprintf(f, "%s: %s blocks=%u underruns=%u mp3_restarts=%u decoded=%u max_read=%uus max_decode=%uus\n", when,
+		psp_audio_status(), s->blocks, s->underruns, s->loops, s->decoded_frames, s->max_read_us, s->max_decode_us);
+	fclose(f);
+}
 static unsigned int __attribute__((aligned(64))) gu_list[8192];
 
 static int exit_callback(int a, int b, void* c) {
@@ -149,7 +160,7 @@ int main(int argc, char* argv[]) {
 	if (!font) fatal("font.txt not found next to EBOOT.PBP");
 	if (bitsy_load(game, font) < 0) fatal(bitsy_error());
 
-	int hold_delay = 500, hold_repeat = 150, music_vol = 70, sound_vol = 100;
+	int hold_delay = -1, hold_repeat = 150, music_vol = 70, sound_vol = 100;
 	snprintf(path, sizeof path, "%s/psp.ini", dir);
 	FILE* ini = fopen(path, "r");
 	if (ini) {
@@ -164,18 +175,26 @@ int main(int argc, char* argv[]) {
 		}
 		fclose(ini);
 	}
+	if (hold_delay < 0) hold_delay = hold_repeat; // walk continuously while held
 	bitsy_set_hold_timing(hold_delay, hold_repeat);
 	bitsy_set_synth_volume(sound_vol);
 	snprintf(path, sizeof path, "%s/music.mp3", dir);
 	FILE* m = fopen(path, "rb");
 	if (m) fclose(m);
 	psp_audio_start(m ? path : NULL, music_vol);
+	snprintf(log_path, sizeof log_path, "%s/bitsy.log", dir);
+	FILE* lf = fopen(log_path, "w");
+	if (lf) {
+		fprintf(lf, "bitsy-psp: %s, hold %d/%d ms, music %d%%, sound %d%%\n", psp_audio_status(), hold_delay, hold_repeat, music_vol, sound_vol);
+		fclose(lf);
+	}
 
 	sceCtrlSetSamplingCycle(0);
 	sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
 	gu_init();
 
 	unsigned prev = 0;
+	SceUInt64 log_t = sceKernelGetSystemTimeWide();
 	SceUInt64 t_prev = sceKernelGetSystemTimeWide();
 	while (!exit_requested) {
 		unsigned held = read_input();
@@ -187,8 +206,10 @@ int main(int argc, char* argv[]) {
 		t_prev += (SceUInt64)dt * 1000;
 		bitsy_update(dt, held, pressed);
 		draw();
+		if (now - log_t >= 30000000ULL) { log_t = now; char w[32]; snprintf(w, sizeof w, "t=%us", (unsigned)(now / 1000000)); log_stats(w); }
 	}
 	psp_audio_stop();
+	log_stats("exit");
 	sceGuTerm();
 	sceKernelExitGame();
 	return 0;

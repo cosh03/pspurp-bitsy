@@ -1950,7 +1950,7 @@ static int cur_dir = -1, hold_timer;
 static unsigned ignored_keys;
 static int ignoring_input, any_held_prev;
 static int hold_delay = 500, hold_repeat = 150;
-void bitsy_set_hold_timing(int delay_ms, int repeat_ms) { if (delay_ms > 0) hold_delay = delay_ms; if (repeat_ms > 0) hold_repeat = repeat_ms; }
+void bitsy_set_hold_timing(int delay_ms, int repeat_ms) { if (delay_ms >= 0) hold_delay = delay_ms; if (repeat_ms > 0) hold_repeat = repeat_ms; }
 
 // what happens when the current dialog closes (8.x callbacks)
 enum { CB_NONE, CB_ITEM, CB_EXIT };
