@@ -1,0 +1,10 @@
+# game + font belong to their authors: never commit
+data/
+out/
+*.o
+*.d
+*.elf
+*.PBP
+PARAM.SFO
+.chk/
+host/bitsy-host
