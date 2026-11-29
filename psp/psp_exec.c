@@ -1,4 +1,4 @@
-// Chain-load another EBOOT the way RetroArch does (TUPRP launch protocol, DESIGN.md section 2):
+// Chain-load another EBOOT the way RetroArch does (PSPURP launch protocol, DESIGN.md section 2):
 // kernel_functions.prx loaded into the kernel partition -> exitspawn_kernel(eboot, argsize, argp)
 // = sceKernelLoadExecVSHMs2 with key "game". argp is the NUL-separated argv.
 // Same code as FAKE-08 (platform/psp/source/psp_exec.c), plain C, plus argv passing.

@@ -1,9 +1,9 @@
 // Native PSP front end for the Bitsy core: sceGu blit of the 256x256 buffer (1:1, centred on
 // 480x272), vblank pacing, d-pad/analog input, 333 MHz, HOME exits cleanly.
-// Start modes (TUPRP launch protocol, tuprp-launcher/DESIGN.md section 2):
+// Start modes (PSPURP launch protocol, tuprp-launcher/DESIGN.md section 2):
 //   - standalone: no arguments, the game files sit next to the EBOOT; quitting goes to the XMB
 //   - argv[1] = game folder, argv[2] = EBOOT to start on quit ("none"/missing = XMB); the shared
-//     player lives at ms0:/PSP/GAME/TUPRP/players/bitsy/EBOOT.PBP
+//     player lives at ms0:/PSP/GAME/PSPURP/players/bitsy/EBOOT.PBP
 // Quit = HOME -> Yes, or L + R + Start (Start alone restarts the game, as in Bitsy; an ending
 // restarts the game too, as in Bitsy). The game folder holds game.bitsy, font.txt (else
 // fonts/ascii_small.txt or font.txt next to the player EBOOT), music.mp3 (optional, the page's
@@ -133,7 +133,7 @@ static char* slurp(const char* path) {
 }
 
 // Leaves the player, the ONE exit path: ends lastrun.log, stops audio, then chain-loads the return EBOOT (the
-// launcher gets argv[1] = "tuprp-return=<reason>") when there is one, else the XMB. Runs once; a second caller
+// launcher gets argv[1] = "pspurp-return=<reason>") when there is one, else the XMB. Runs once; a second caller
 // (HOME watchdog vs main thread) parks. reason: quit | error | home | oom
 static void leave(const char* reason) {
 	int intr = sceKernelCpuSuspendIntr();
@@ -149,7 +149,7 @@ static void leave(const char* reason) {
 	psp_audio_stop();
 	if (return_path[0]) {
 		static char err[256], tag[48];
-		snprintf(tag, sizeof tag, "tuprp-return=%s", reason);
+		snprintf(tag, sizeof tag, "pspurp-return=%s", reason);
 		const char* av[2] = { return_path, tag };
 		lr_leave(return_path);
 		psp_exec_eboot(return_path, 2, av, own_dir, err, sizeof err);

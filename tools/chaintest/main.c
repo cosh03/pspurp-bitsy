@@ -1,9 +1,9 @@
-// chaintest: a tiny stand-in for the TUPRP launcher, to test the launch protocol
+// chaintest: a tiny stand-in for the PSPURP launcher, to test the launch protocol
 // ("run this game, then return", tuprp-launcher/DESIGN.md section 2) in PPSSPP or on a PSP.
 // Reads chain.txt next to its EBOOT:
-//     eboot=ms0:/PSP/GAME/TUPRP/players/bitsy/EBOOT.PBP     EBOOT to start
+//     eboot=ms0:/PSP/GAME/PSPURP/players/bitsy/EBOOT.PBP     EBOOT to start
 //     argv0=...                                              optional, default = eboot
-//     arg=ms0:/PSP/GAME/TUPRP/games/in-the-pines             argv[1..], repeatable
+//     arg=ms0:/PSP/GAME/PSPURP/games/in-the-pines             argv[1..], repeatable
 //     auto=1                                                 optional: launch at once on a fresh start
 // and, like the launcher, appends its own EBOOT path as the last argument (the return path).
 // X launches, O / HOME quits to the XMB. When the player chain-loads it back, the screen says
@@ -18,12 +18,12 @@
 #include <string.h>
 #include "../../psp/psp_exec.h"
 
-PSP_MODULE_INFO("TUPRPChainTest", 0, 1, 0);
+PSP_MODULE_INFO("PSPURPChainTest", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 PSP_HEAP_SIZE_KB(1024);
 
 static volatile int exit_requested;
-static char dir[256] = "ms0:/PSP/GAME/TUPRP", logp[320];
+static char dir[256] = "ms0:/PSP/GAME/PSPURP", logp[320];
 
 static int exit_callback(int a, int b, void* c) {
 	exit_requested = 1;
@@ -54,7 +54,7 @@ int main(int argc, char* argv[]) {
 	pspSdkDisableFPUExceptions();
 	SceUID th = sceKernelCreateThread("chaintest cb", callback_thread, 0x11, 0x1000, PSP_THREAD_ATTR_USER, NULL);
 	if (th >= 0) sceKernelStartThread(th, 0, NULL);
-	const char* self = argc > 0 && argv[0] ? argv[0] : "ms0:/PSP/GAME/TUPRP/EBOOT.PBP";
+	const char* self = argc > 0 && argv[0] ? argv[0] : "ms0:/PSP/GAME/PSPURP/EBOOT.PBP";
 	snprintf(dir, sizeof dir, "%s", self);
 	char* sl = strrchr(dir, '/');
 	if (sl) *sl = 0;
@@ -71,7 +71,7 @@ int main(int argc, char* argv[]) {
 	pspDebugScreenInit();
 	char num[16];
 	snprintf(num, sizeof num, "%d", run);
-	say("TUPRP chaintest - start #%s%s\n", num, "");
+	say("PSPURP chaintest - start #%s%s\n", num, "");
 	for (int i = 0; i < argc; i++) {
 		char k[16];
 		snprintf(k, sizeof k, "%d", i);
