@@ -5,6 +5,10 @@ OBJS = src/bitsy.o psp/main.o psp/audio.o psp/psp_exec.o psp/lastrun.o
 OPT ?= -O2 -g
 VERSION ?= dev
 CFLAGS = $(OPT) -G0 -Wall -Wno-unused -Wno-misleading-indentation -std=gnu99 -MMD -MP -DBITSY_PSP_VERSION=\"$(VERSION)\"
+# make SUSPEND_TEST=1: debug build with L+R+Select = simulated sleep/resume (never ship it)
+ifeq ($(SUSPEND_TEST),1)
+CFLAGS += -DBITSY_SUSPEND_TEST
+endif
 ASFLAGS = $(CFLAGS)
 
 # Import-table fix (same as our EasyRPG / FAKE-08 ports): pull these ThreadMan/Utils stubs in the

@@ -45,8 +45,9 @@ static void log_stats(const char* when) {
 	FILE* f = fopen(log_path, "a");
 	if (!f) return;
 	PspAudioStats* s = &psp_audio_stats;
-	fprintf(f, "%s: %s blocks=%u underruns=%u mp3_restarts=%u decoded=%u max_read=%uus max_decode=%uus\n", when,
-		psp_audio_status(), s->blocks, s->underruns, s->loops, s->decoded_frames, s->max_read_us, s->max_decode_us);
+	fprintf(f, "%s: %s blocks=%u underruns=%u mp3_restarts=%u decoded=%u max_read=%uus max_decode=%uus reopens=%u out_errors=%u\n", when,
+		psp_audio_status(), s->blocks, s->underruns, s->loops, s->decoded_frames, s->max_read_us, s->max_decode_us,
+		s->reopens, s->out_errors);
 	fclose(f);
 }
 static unsigned int __attribute__((aligned(64))) gu_list[8192];
@@ -70,12 +71,54 @@ static int home_watchdog(SceSize args, void* argp) {
 	lr_line("note", "HOME: the main loop did not leave within 3 s");
 	leave("home");
 }
+// Sleep/resume: flags only (no file I/O, no locks). The audio threads park while psp_suspending is set and reopen
+// the music after psp_resume_gen changes; the main loop logs both (bitsy.log + lastrun.log).
+static volatile SceUInt64 suspend_at_us, resume_at_us;
+static volatile unsigned suspends;
+static int power_callback(int unknown, int flags, void* arg) {
+	if (flags & (PSP_POWER_CB_SUSPENDING | PSP_POWER_CB_STANDBY)) {
+		if (!psp_suspending) { suspend_at_us = sceKernelGetSystemTimeWide(); suspends++; }
+		psp_suspending = 1;
+	} else if (flags & PSP_POWER_CB_RESUME_COMPLETE) {
+		resume_at_us = sceKernelGetSystemTimeWide();
+		psp_suspending = 0;
+		psp_resume_gen++;
+	}
+	return 0;
+}
+static int power_cb_slot = -99;
 static int callback_thread(SceSize args, void* argp) {
 	int cbid = sceKernelCreateCallback("bitsy exit", exit_callback, NULL);
 	sceKernelRegisterExitCallback(cbid);
+	int pcb = sceKernelCreateCallback("bitsy power", power_callback, NULL);
+	power_cb_slot = scePowerRegisterCallback(-1, pcb); // -1: any free slot
+	for (int slot = 0; power_cb_slot < 0 && slot < 16; slot++)
+		if (scePowerRegisterCallback(slot, pcb) >= 0) power_cb_slot = slot;
 	sceKernelSleepThreadCB();
 	return 0;
 }
+
+static void log_line(const char* text) {
+	FILE* f = log_path[0] ? fopen(log_path, "a") : NULL;
+	if (f) { fprintf(f, "%s\n", text); fclose(f); }
+}
+
+#ifdef BITSY_SUSPEND_TEST
+// Debug build only (make SUSPEND_TEST=1): L + R + Select runs the sleep path without sleeping: the power flags as the
+// callback sets them, the music file handle closed under the decoder (as if lost in sleep), then "resume".
+// L + R + Square only closes the music file handle (the read-error path).
+static void fake_suspend(void) {
+	log_line("debug: simulated suspend (L+R+Select)");
+	suspend_at_us = sceKernelGetSystemTimeWide(); suspends++;
+	psp_suspending = 1;
+	sceKernelDelayThread(300000);  // the audio threads park
+	psp_audio_test_drop_file();
+	sceKernelDelayThread(1200000);
+	resume_at_us = sceKernelGetSystemTimeWide();
+	psp_suspending = 0;
+	psp_resume_gen++;
+}
+#endif
 
 static char* slurp(const char* path) {
 	FILE* f = fopen(path, "rb");
@@ -316,13 +359,54 @@ int main(int argc, char* argv[]) {
 	sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
 	gu_init();
 
-	unsigned prev = 0;
+	{
+		char pl[64];
+		snprintf(pl, sizeof pl, "power callback: slot %d", power_cb_slot);
+		log_line(pl);
+	}
+	unsigned prev = 0, seen_gen = psp_resume_gen, seen_suspends = 0;
 	SceUInt64 log_t = sceKernelGetSystemTimeWide();
 	SceUInt64 t_prev = sceKernelGetSystemTimeWide();
 	unsigned frames = 0, worst_us = 0, under0 = 0;
 	SceUInt64 lr_t = t_prev, f_prev = t_prev;
 	while (!exit_requested) {
+		if (seen_suspends != suspends || seen_gen != psp_resume_gen) {
+			char sl[160];
+			if (seen_suspends != suspends) {
+				seen_suspends = suspends;
+				snprintf(sl, sizeof sl, "suspend: t=%us", (unsigned)(suspend_at_us / 1000000));
+				log_line(sl);
+				lr_line("note", "suspend");
+			}
+			if (seen_gen != psp_resume_gen && !psp_suspending) {
+				seen_gen = psp_resume_gen;
+				snprintf(sl, sizeof sl, "resume: t=%us, asleep %u ms", (unsigned)(resume_at_us / 1000000),
+				         (unsigned)((resume_at_us - suspend_at_us) / 1000));
+				log_line(sl);
+				lr_line("note", "resume");
+				// the frame clock: no catch-up for the time asleep
+				t_prev = sceKernelGetSystemTimeWide();
+				f_prev = t_prev;
+			}
+		}
 		unsigned held = read_input();
+#ifdef BITSY_SUSPEND_TEST
+		{
+			SceCtrlData tp;
+			static int combo_was;
+			sceCtrlPeekBufferPositive(&tp, 1);
+			const unsigned c = PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER | PSP_CTRL_SELECT;
+			int combo = (tp.Buttons & c) == c;
+			if (combo && !combo_was) fake_suspend();
+			combo_was = combo;
+			// L + R + Square: only lose the music file handle (read-error path, no resume)
+			static int drop_was;
+			const unsigned d = PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER | PSP_CTRL_SQUARE;
+			int drop = (tp.Buttons & d) == d;
+			if (drop && !drop_was) { log_line("debug: music file handle dropped (L+R+Square)"); psp_audio_test_drop_file(); }
+			drop_was = drop;
+		}
+#endif
 		unsigned pressed = held & ~prev;
 		prev = held;
 		SceUInt64 now = sceKernelGetSystemTimeWide();
