@@ -27,6 +27,7 @@
 #include "../src/bitsy.h"
 #include "audio.h"
 #include "psp_exec.h"
+#include "lastrun.h"
 
 PSP_MODULE_INFO("BitsyPSP", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -50,11 +51,24 @@ static void log_stats(const char* when) {
 }
 static unsigned int __attribute__((aligned(64))) gu_list[8192];
 
+static volatile int home_requested, leaving;
+static int gu_ready;
+static SceUID home_sema = -1;
+static void leave(const char* reason) __attribute__((noreturn));
+
+// HOME -> "Quit game? Yes": the callback raises the flags and returns; the main loop leaves. If it has not
+// within 3 s, the watchdog thread leaves from there.
 static int exit_callback(int a, int b, void* c) {
+	home_requested = 1;
 	exit_requested = 1;
-	for (int i = 0; i < 30; i++) sceKernelDelayThread(100000); // main loop exits first normally
-	sceKernelExitGame();
+	if (home_sema >= 0) sceKernelSignalSema(home_sema, 1);
 	return 0;
+}
+static int home_watchdog(SceSize args, void* argp) {
+	sceKernelWaitSema(home_sema, 1, NULL);
+	sceKernelDelayThread(3000000);
+	lr_line("note", "HOME: the main loop did not leave within 3 s");
+	leave("home");
 }
 static int callback_thread(SceSize args, void* argp) {
 	int cbid = sceKernelCreateCallback("bitsy exit", exit_callback, NULL);
@@ -75,29 +89,68 @@ static char* slurp(const char* path) {
 	return b;
 }
 
-// Leaves the player: chain-loads the return EBOOT (launcher) when there is one, else the XMB.
-static void leave(void) {
+// Leaves the player, the ONE exit path: ends lastrun.log, stops audio, then chain-loads the return EBOOT (the
+// launcher gets argv[1] = "tuprp-return=<reason>") when there is one, else the XMB. Runs once; a second caller
+// (HOME watchdog vs main thread) parks. reason: quit | error | home | oom
+static void leave(const char* reason) {
+	int intr = sceKernelCpuSuspendIntr();
+	int already = leaving;
+	leaving = 1;
+	sceKernelCpuResumeIntr(intr);
+	if (already) for (;;) sceKernelSleepThread();
+	lr_exit(reason);
+	psp_audio_stop();
 	if (return_path[0]) {
-		char err[256];
-		psp_exec_eboot(return_path, 0, NULL, own_dir, err, sizeof err);
+		static char err[256], tag[48];
+		snprintf(tag, sizeof tag, "tuprp-return=%s", reason);
+		const char* av[2] = { return_path, tag };
+		lr_leave(return_path);
+		psp_exec_eboot(return_path, 2, av, own_dir, err, sizeof err);
 		FILE* f = log_path[0] ? fopen(log_path, "a") : NULL;
 		if (f) { fprintf(f, "return failed: %s\n", err); fclose(f); }
+		lr_printf("note", "chain-load failed: %s", err);
 	}
+	lr_leave(NULL);
 	sceKernelExitGame();
+	for (;;) sceKernelSleepThread();
 }
 
+// Error screen in the debug font (no heap); the message goes to the logs first. Any button (after 1 s),
+// HOME -> Yes or 60 s: leave.
+static void fatal(const char* msg) __attribute__((noreturn));
 static void fatal(const char* msg) {
-	pspDebugScreenInit();
-	pspDebugScreenPrintf("Bitsy player error:\n\n%s\n\nPress X or HOME to %s.", msg, return_path[0] ? "go back" : "quit");
+	static int in_fatal;
+	if (in_fatal++) leave("error");
+	if (!msg || !*msg) msg = "Error (details in lastrun.log)";
+	lr_line("error", msg);
 	if (log_path[0]) { FILE* f = fopen(log_path, "a"); if (f) { fprintf(f, "error: %s\n", msg); fclose(f); } }
+	if (gu_ready) sceGuSync(0, 0);
+	pspDebugScreenInitEx((void*)0x44000000, PSP_DISPLAY_PIXEL_FORMAT_8888, 1);
+	pspDebugScreenSetBackColor(0xFF000066);
+	pspDebugScreenSetTextColor(0xFFFFFFFF);
+	pspDebugScreenClear();
+	pspDebugScreenSetXY(0, 1);
+	pspDebugScreenPrintf(" Bitsy player error:\n\n %s\n\n Details in lastrun.log.   Press any button to %s.", msg,
+		return_path[0] ? "go back" : "quit");
+	sceCtrlSetSamplingCycle(0);
 	SceCtrlData pad;
-	while (!exit_requested) {
-		sceCtrlPeekBufferPositive(&pad, 1);
-		if (pad.Buttons & PSP_CTRL_CROSS) break;
+	for (int i = 0; i < 3600 && !exit_requested; i++) {
 		sceDisplayWaitVblankStart();
+		if (i > 60) {
+			sceCtrlPeekBufferPositive(&pad, 1);
+			if (pad.Buttons & 0xF3F9) break;
+		}
 	}
-	leave();
+	leave(home_requested ? "home" : "error");
 }
+
+// libc exit()/abort() must not go straight to the XMB: linked with -Wl,--wrap=exit,--wrap=abort
+void __wrap_exit(int code) {
+	(void)code;
+	lr_line("note", "exit() called");
+	leave(home_requested ? "home" : "quit");
+}
+void __wrap_abort(void) { fatal("abort() called (an assertion or a fatal library error)"); }
 
 static void gu_init(void) {
 	sceGuInit();
@@ -117,6 +170,7 @@ static void gu_init(void) {
 	sceGuSync(0, 0);
 	sceDisplayWaitVblankStart();
 	sceGuDisplay(GU_TRUE);
+	gu_ready = 1;
 }
 
 struct Vertex { unsigned short u, v; short x, y, z; };
@@ -173,6 +227,10 @@ static unsigned read_input(void) {
 int main(int argc, char* argv[]) {
 	scePowerSetClockFrequency(333, 333, 166);
 	pspSdkDisableFPUExceptions();
+	lr_measure_heap_kb();
+	home_sema = sceKernelCreateSema("bitsy home", 0, 0, 1, NULL);
+	SceUID wd = sceKernelCreateThread("bitsy home wd", home_watchdog, 0x12, 0x2000, PSP_THREAD_ATTR_USER, NULL);
+	if (wd >= 0) sceKernelStartThread(wd, 0, NULL);
 	SceUID th = sceKernelCreateThread("bitsy callbacks", callback_thread, 0x11, 0x1000, PSP_THREAD_ATTR_USER, NULL);
 	if (th >= 0) sceKernelStartThread(th, 0, NULL);
 
@@ -199,6 +257,16 @@ int main(int argc, char* argv[]) {
 		fclose(lf);
 	}
 
+	{	// lastrun.log in the game folder
+		char lp[320];
+		snprintf(lp, sizeof lp, "%s/lastrun.log", dir);
+		const char* gname = strrchr(dir, '/');
+		lr_start(lp, "bitsy", BITSY_PSP_VERSION, gname ? gname + 1 : dir, dir, return_path);
+		unsigned fr = (unsigned)sceKernelTotalFreeMemSize() / 1024;
+		lr_printf("mem", "free_kb=%u max_kb=%u total_kb=%u heap_kb=%u", fr, (unsigned)sceKernelMaxFreeMemSize() / 1024,
+		          lr_heap_kb_value() + fr, lr_heap_kb_value());
+		lr_milestone("booted");
+	}
 	char path[320];
 	snprintf(path, sizeof path, "%s/game.bitsy", dir);
 	char* game = slurp(path);
@@ -213,6 +281,7 @@ int main(int argc, char* argv[]) {
 	}
 	if (!font) fatal(shared ? "font.txt not found in the game folder or next to the player" : "font.txt not found next to EBOOT.PBP");
 	if (bitsy_load(game, font) < 0) fatal(bitsy_error());
+	lr_milestone("game_loaded");
 
 	int hold_delay = -1, hold_repeat = 150, music_vol = 70, sound_vol = 100;
 	snprintf(path, sizeof path, "%s/psp.ini", dir);
@@ -250,6 +319,8 @@ int main(int argc, char* argv[]) {
 	unsigned prev = 0;
 	SceUInt64 log_t = sceKernelGetSystemTimeWide();
 	SceUInt64 t_prev = sceKernelGetSystemTimeWide();
+	unsigned frames = 0, worst_us = 0, under0 = 0;
+	SceUInt64 lr_t = t_prev, f_prev = t_prev;
 	while (!exit_requested) {
 		unsigned held = read_input();
 		unsigned pressed = held & ~prev;
@@ -260,11 +331,22 @@ int main(int argc, char* argv[]) {
 		t_prev += (SceUInt64)dt * 1000;
 		bitsy_update(dt, held, pressed);
 		draw();
-		if (now - log_t >= 30000000ULL) { log_t = now; char w[32]; snprintf(w, sizeof w, "t=%us", (unsigned)(now / 1000000)); log_stats(w); }
+		if (++frames == 1) lr_milestone("first_frame");
+		if ((unsigned)(now - f_prev) > worst_us) worst_us = (unsigned)(now - f_prev);
+		f_prev = now;
+		if (now - log_t >= 30000000ULL) {
+			log_t = now; char w[32]; snprintf(w, sizeof w, "t=%us", (unsigned)(now / 1000000)); log_stats(w);
+			char st[128];
+			unsigned dt = (unsigned)(now - lr_t), f10 = (unsigned)((SceUInt64)frames * 10000000ULL / dt);
+			snprintf(st, sizeof st, "fps=%u.%u worst_ms=%u underruns=%u free_kb=%u", f10 / 10, f10 % 10, worst_us / 1000,
+			         psp_audio_stats.underruns - under0, (unsigned)sceKernelTotalFreeMemSize() / 1024);
+			lr_stats(st);
+			lr_t = now; frames = 1; worst_us = 0; under0 = psp_audio_stats.underruns;
+		}
 	}
 	psp_audio_stop(); // audio threads end before the chain-load
 	log_stats("exit");
 	sceGuTerm();
-	leave();
-	return 0;
+	gu_ready = 0;
+	leave(home_requested ? "home" : "quit");   // HOME -> Yes or L + R + Start
 }

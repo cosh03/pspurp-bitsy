@@ -1,9 +1,10 @@
 # Bitsy player for the PSP (pspdev toolchain: export PSPDEV, PATH=$PSPDEV/bin:$PATH; then make)
 TARGET = bitsy
-OBJS = src/bitsy.o psp/main.o psp/audio.o psp/psp_exec.o
+OBJS = src/bitsy.o psp/main.o psp/audio.o psp/psp_exec.o psp/lastrun.o
 
 OPT ?= -O2 -g
-CFLAGS = $(OPT) -G0 -Wall -Wno-unused -Wno-misleading-indentation -std=gnu99 -MMD -MP
+VERSION ?= dev
+CFLAGS = $(OPT) -G0 -Wall -Wno-unused -Wno-misleading-indentation -std=gnu99 -MMD -MP -DBITSY_PSP_VERSION=\"$(VERSION)\"
 ASFLAGS = $(CFLAGS)
 
 # Import-table fix (same as our EasyRPG / FAKE-08 ports): pull these ThreadMan/Utils stubs in the
@@ -15,7 +16,8 @@ LDFLAGS = -Wl,-u,sceKernelCreateLwMutex,-u,sceKernelDeleteLwMutex,-u,sceKernelLo
           -Wl,-u,sceKernelDeleteMsgPipe,-u,sceKernelSendMsgPipe,-u,sceKernelTrySendMsgPipe \
           -Wl,-u,sceKernelReceiveMsgPipe,-u,sceKernelTryReceiveMsgPipe,-u,sceKernelReferMsgPipeStatus \
           -Wl,-u,sceKernelUtilsMt19937Init,-u,sceKernelUtilsMt19937UInt,-u,sceKernelLibcGettimeofday \
-          -Wl,-u,sceUtilityGetSystemParamInt
+          -Wl,-u,sceUtilityGetSystemParamInt \
+          -Wl,--wrap=exit,--wrap=abort
 LIBS = -lpspgu -lpspctrl -lpsppower -lpspdebug -lpspmp3 -lpsputility -lpspaudio -lm
 
 EXTRA_TARGETS = EBOOT.PBP
