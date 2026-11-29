@@ -6,6 +6,7 @@
 //    mixes Bitsy's two pulse channels on top with saturation, feeds the SRC channel.
 // Underruns (ring empty while music is on) are counted for bitsy.log.
 #include <pspkernel.h>
+#include <pspsdk.h>
 #include <pspaudio.h>
 #include <pspmp3.h>
 #include <psputility.h>
@@ -82,6 +83,7 @@ static int mp3_open(const char* path) {
 
 // decoder thread: keep the PCM ring full
 static int decoder_main(SceSize args, void* argp) {
+	pspSdkDisableFPUExceptions();
 	int bad = 0;
 	while (!term && mp3 >= 0) {
 		if (RING_FRAMES - 1 - ring_used() < 1152) { sceKernelDelayThread(10000); continue; }
@@ -115,6 +117,7 @@ static int decoder_main(SceSize args, void* argp) {
 }
 
 static int output_main(SceSize args, void* argp) {
+	pspSdkDisableFPUExceptions(); // the Bitsy synth (float) runs here
 	if (sceAudioSRCChReserve(BLOCK, rate, 2) < 0) { snprintf(status, sizeof status, "sceAudioSRCChReserve failed"); return 0; }
 	int cur = 0;
 	while (!term) {

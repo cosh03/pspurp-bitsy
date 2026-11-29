@@ -10,6 +10,11 @@ Native PSP player for Bitsy games (C, pspsdk + sceGu, no SDL). Supports Bitsy 6.
 - `psp/main.c` PSP front end (writes `bitsy.log`: audio status/underruns every 30 s);
   `psp/audio.c`: decoder thread streams optional `music.mp3` through sceMp3 into a 2 s PCM ring, output
   thread (above the game) mixes the Bitsy synth on top and feeds the SRC channel in 2048-frame blocks.
+- Start modes: standalone (game files next to the EBOOT) or the TUPRP launch protocol: argv[1] = game
+  folder (`game.bitsy`, `font.txt` else the player's `fonts/ascii_small.txt`, `music.mp3`, `psp.ini` else
+  the player's, `bitsy.log` written there), argv[2] = EBOOT to chain-load on quit (`psp/psp_exec.c`,
+  kernel_functions.prx; "none" = XMB). Quit = HOME or L + R + Start.
+  `tools/chaintest/` is a launcher stand-in for testing that chain (see its README).
 - `psp.ini` next to the EBOOT (optional): `hold_delay_ms` (PSP default = repeat time, i.e. continuous
   walking; Bitsy's own value is 500), `hold_repeat_ms` (150),
   `music_volume` (70), `sound_volume` (100).

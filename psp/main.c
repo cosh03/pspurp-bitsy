@@ -1,7 +1,13 @@
 // Native PSP front end for the Bitsy core: sceGu blit of the 256x256 buffer (1:1, centred on
 // 480x272), vblank pacing, d-pad/analog input, 333 MHz, HOME exits cleanly.
-// The game (game.bitsy) and font (font.txt) are read from the EBOOT's folder; music.mp3 (optional)
-// is the page's background music; psp.ini (optional) holds settings:
+// Start modes (TUPRP launch protocol, tuprp-launcher/DESIGN.md section 2):
+//   - standalone: no arguments, the game files sit next to the EBOOT; quitting goes to the XMB
+//   - argv[1] = game folder, argv[2] = EBOOT to start on quit ("none"/missing = XMB); the shared
+//     player lives at ms0:/PSP/GAME/TUPRP/players/bitsy/EBOOT.PBP
+// Quit = HOME -> Yes, or L + R + Start (Start alone restarts the game, as in Bitsy; an ending
+// restarts the game too, as in Bitsy). The game folder holds game.bitsy, font.txt (else
+// fonts/ascii_small.txt or font.txt next to the player EBOOT), music.mp3 (optional, the page's
+// background music), bitsy.log (written) and psp.ini (optional; else the player's) with settings:
 //   hold_delay_ms=150   hold a direction this long before the avatar repeats steps
 //                       (PSP default = the repeat time: continuous walking; Bitsy itself uses 500)
 //   hold_repeat_ms=150  time between repeated steps
@@ -14,11 +20,13 @@
 #include <pspctrl.h>
 #include <psppower.h>
 #include <pspdebug.h>
+#include <pspsdk.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "../src/bitsy.h"
 #include "audio.h"
+#include "psp_exec.h"
 
 PSP_MODULE_INFO("BitsyPSP", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -29,6 +37,8 @@ PSP_HEAP_SIZE_KB(-1024);
 #define BUF_W 512
 
 static volatile int exit_requested;
+static char own_dir[256] = "ms0:/PSP/GAME/InThePines";
+static char return_path[256];
 static char log_path[320];
 static void log_stats(const char* when) {
 	FILE* f = fopen(log_path, "a");
@@ -65,11 +75,28 @@ static char* slurp(const char* path) {
 	return b;
 }
 
+// Leaves the player: chain-loads the return EBOOT (launcher) when there is one, else the XMB.
+static void leave(void) {
+	if (return_path[0]) {
+		char err[256];
+		psp_exec_eboot(return_path, 0, NULL, own_dir, err, sizeof err);
+		FILE* f = log_path[0] ? fopen(log_path, "a") : NULL;
+		if (f) { fprintf(f, "return failed: %s\n", err); fclose(f); }
+	}
+	sceKernelExitGame();
+}
+
 static void fatal(const char* msg) {
 	pspDebugScreenInit();
-	pspDebugScreenPrintf("Bitsy player error:\n\n%s\n\nPress HOME to quit.", msg);
-	while (!exit_requested) sceDisplayWaitVblankStart();
-	sceKernelExitGame();
+	pspDebugScreenPrintf("Bitsy player error:\n\n%s\n\nPress X or HOME to %s.", msg, return_path[0] ? "go back" : "quit");
+	if (log_path[0]) { FILE* f = fopen(log_path, "a"); if (f) { fprintf(f, "error: %s\n", msg); fclose(f); } }
+	SceCtrlData pad;
+	while (!exit_requested) {
+		sceCtrlPeekBufferPositive(&pad, 1);
+		if (pad.Buttons & PSP_CTRL_CROSS) break;
+		sceDisplayWaitVblankStart();
+	}
+	leave();
 }
 
 static void gu_init(void) {
@@ -129,7 +156,10 @@ static unsigned read_input(void) {
 	if (pad.Buttons & PSP_CTRL_LEFT) b |= BTN_LEFT;
 	if (pad.Buttons & PSP_CTRL_RIGHT) b |= BTN_RIGHT;
 	if (pad.Buttons & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE)) b |= BTN_A;
-	if (pad.Buttons & PSP_CTRL_START) b |= BTN_START;
+	// L + R + Start quits (same as HOME; FAKE-08 uses the same combo)
+	const unsigned quit = PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER | PSP_CTRL_START;
+	if ((pad.Buttons & quit) == quit) exit_requested = 1;
+	else if ((pad.Buttons & PSP_CTRL_START) && !(pad.Buttons & (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER))) b |= BTN_START;
 	// analog stick: dominant axis outside a 40% dead zone
 	int dx = (int)pad.Lx - 128, dy = (int)pad.Ly - 128;
 	const int dead = 52;
@@ -142,27 +172,52 @@ static unsigned read_input(void) {
 
 int main(int argc, char* argv[]) {
 	scePowerSetClockFrequency(333, 333, 166);
+	pspSdkDisableFPUExceptions();
 	SceUID th = sceKernelCreateThread("bitsy callbacks", callback_thread, 0x11, 0x1000, PSP_THREAD_ATTR_USER, NULL);
 	if (th >= 0) sceKernelStartThread(th, 0, NULL);
 
-	char dir[256] = "ms0:/PSP/GAME/InThePines";
 	if (argc > 0 && argv[0]) {
-		snprintf(dir, sizeof dir, "%s", argv[0]);
-		char* s = strrchr(dir, '/');
+		snprintf(own_dir, sizeof own_dir, "%s", argv[0]);
+		char* s = strrchr(own_dir, '/');
 		if (s) *s = 0;
 	}
+	// game folder: argv[1] (launcher) or the EBOOT's own folder (standalone)
+	char dir[256];
+	snprintf(dir, sizeof dir, "%s", own_dir);
+	if (argc > 1 && argv[1] && argv[1][0]) {
+		if (strchr(argv[1], ':') || argv[1][0] == '/') snprintf(dir, sizeof dir, "%s", argv[1]);
+		else snprintf(dir, sizeof dir, "%s/%s", own_dir, argv[1]);
+		size_t n = strlen(dir);
+		while (n > 1 && dir[n - 1] == '/' && dir[n - 2] != ':') dir[--n] = 0;
+		if (argc > 2 && argv[2] && argv[2][0] && strcmp(argv[2], "none")) snprintf(return_path, sizeof return_path, "%s", argv[2]);
+	}
+	const int shared = strcmp(dir, own_dir) != 0;
+	snprintf(log_path, sizeof log_path, "%s/bitsy.log", dir);
+	FILE* lf = fopen(log_path, "w");
+	if (lf) {
+		fprintf(lf, "bitsy-psp: argv0=%s game=%s return=%s\n", argc > 0 ? argv[0] : "", dir, return_path[0] ? return_path : "none");
+		fclose(lf);
+	}
+
 	char path[320];
 	snprintf(path, sizeof path, "%s/game.bitsy", dir);
 	char* game = slurp(path);
-	if (!game) fatal("game.bitsy not found next to EBOOT.PBP");
+	if (!game) fatal(shared ? "game.bitsy not found in the game folder" : "game.bitsy not found next to EBOOT.PBP");
 	snprintf(path, sizeof path, "%s/font.txt", dir);
 	char* font = slurp(path);
-	if (!font) fatal("font.txt not found next to EBOOT.PBP");
+	if (!font && shared) {
+		// the player's bundled font (the PC app ships Bitsy's ascii_small as fonts/ascii_small.txt)
+		snprintf(path, sizeof path, "%s/fonts/ascii_small.txt", own_dir);
+		font = slurp(path);
+		if (!font) { snprintf(path, sizeof path, "%s/font.txt", own_dir); font = slurp(path); }
+	}
+	if (!font) fatal(shared ? "font.txt not found in the game folder or next to the player" : "font.txt not found next to EBOOT.PBP");
 	if (bitsy_load(game, font) < 0) fatal(bitsy_error());
 
 	int hold_delay = -1, hold_repeat = 150, music_vol = 70, sound_vol = 100;
 	snprintf(path, sizeof path, "%s/psp.ini", dir);
 	FILE* ini = fopen(path, "r");
+	if (!ini && shared) { snprintf(path, sizeof path, "%s/psp.ini", own_dir); ini = fopen(path, "r"); }
 	if (ini) {
 		char line[128], key[64];
 		int v;
@@ -182,8 +237,7 @@ int main(int argc, char* argv[]) {
 	FILE* m = fopen(path, "rb");
 	if (m) fclose(m);
 	psp_audio_start(m ? path : NULL, music_vol);
-	snprintf(log_path, sizeof log_path, "%s/bitsy.log", dir);
-	FILE* lf = fopen(log_path, "w");
+	lf = fopen(log_path, "a");
 	if (lf) {
 		fprintf(lf, "bitsy-psp: %s, hold %d/%d ms, music %d%%, sound %d%%\n", psp_audio_status(), hold_delay, hold_repeat, music_vol, sound_vol);
 		fclose(lf);
@@ -208,9 +262,9 @@ int main(int argc, char* argv[]) {
 		draw();
 		if (now - log_t >= 30000000ULL) { log_t = now; char w[32]; snprintf(w, sizeof w, "t=%us", (unsigned)(now / 1000000)); log_stats(w); }
 	}
-	psp_audio_stop();
+	psp_audio_stop(); // audio threads end before the chain-load
 	log_stats("exit");
 	sceGuTerm();
-	sceKernelExitGame();
+	leave();
 	return 0;
 }

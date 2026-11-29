@@ -1,6 +1,6 @@
 # Bitsy player for the PSP (pspdev toolchain: export PSPDEV, PATH=$PSPDEV/bin:$PATH; then make)
 TARGET = bitsy
-OBJS = src/bitsy.o psp/main.o psp/audio.o
+OBJS = src/bitsy.o psp/main.o psp/audio.o psp/psp_exec.o
 
 OPT ?= -O2 -g
 CFLAGS = $(OPT) -G0 -Wall -Wno-unused -Wno-misleading-indentation -std=gnu99 -MMD -MP
