@@ -141,6 +141,10 @@ static void leave(const char* reason) {
 	leaving = 1;
 	sceKernelCpuResumeIntr(intr);
 	if (already) for (;;) sceKernelSleepThread();
+	// HOME -> "Quit game? Yes" goes to the XMB like every PSP game (exit=home + leave=xmb, sceKernelExitGame), never to
+	// the launcher: the system stays in its exiting state after a HOME quit, so a chain-loaded launcher would get the
+	// leftover request and hang on "Please wait" at its own HOME.
+	if (home_requested || !strcmp(reason, "home")) lr_home_exit_game();
 	lr_exit(reason);
 	psp_audio_stop();
 	if (return_path[0]) {
