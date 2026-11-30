@@ -1,6 +1,6 @@
 // Native PSP front end for the Bitsy core: sceGu blit of the 256x256 buffer (1:1, centred on
 // 480x272), vblank pacing, d-pad/analog input, 333 MHz, HOME exits cleanly.
-// Start modes (PSPURP launch protocol, tuprp-launcher/DESIGN.md section 2):
+// Start modes (PSPURP launch protocol, pspurp-launcher/DESIGN.md section 2):
 //   - standalone: no arguments, the game files sit next to the EBOOT; quitting goes to the XMB
 //   - argv[1] = game folder, argv[2] = EBOOT to start on quit ("none"/missing = XMB); the shared
 //     player lives at ms0:/PSP/GAME/PSPURP/players/bitsy/EBOOT.PBP

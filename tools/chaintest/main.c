@@ -1,5 +1,5 @@
 // chaintest: a tiny stand-in for the PSPURP launcher, to test the launch protocol
-// ("run this game, then return", tuprp-launcher/DESIGN.md section 2) in PPSSPP or on a PSP.
+// ("run this game, then return", pspurp-launcher/DESIGN.md section 2) in PPSSPP or on a PSP.
 // Reads chain.txt next to its EBOOT:
 //     eboot=ms0:/PSP/GAME/PSPURP/players/bitsy/EBOOT.PBP     EBOOT to start
 //     argv0=...                                              optional, default = eboot
