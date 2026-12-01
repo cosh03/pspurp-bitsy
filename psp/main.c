@@ -173,8 +173,8 @@ static void fatal(const char* msg) {
 	if (log_path[0]) { FILE* f = fopen(log_path, "a"); if (f) { fprintf(f, "error: %s\n", msg); fclose(f); } }
 	if (gu_ready) sceGuSync(0, 0);
 	pspDebugScreenInitEx((void*)0x44000000, PSP_DISPLAY_PIXEL_FORMAT_8888, 1);
-	pspDebugScreenSetBackColor(0xFF000066);
-	pspDebugScreenSetTextColor(0xFFFFFFFF);
+	pspDebugScreenSetBackColor(0xFF1E1212);   /* PSPURP theme bg #12121E (pspurp-theme/theme.json) */
+	pspDebugScreenSetTextColor(0xFFF2ECEC);
 	pspDebugScreenClear();
 	pspDebugScreenSetXY(0, 1);
 	pspDebugScreenPrintf(" Bitsy player error:\n\n %s\n\n Details in lastrun.log.   Press any button to %s.", msg,
