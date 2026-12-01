@@ -28,6 +28,7 @@
 #include "audio.h"
 #include "psp_exec.h"
 #include "lastrun.h"
+#include "pspurp_flip.h"
 
 PSP_MODULE_INFO("BitsyPSP", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -199,6 +200,10 @@ void __wrap_exit(int code) {
 }
 void __wrap_abort(void) { fatal("abort() called (an assertion or a fatal library error)"); }
 
+// three 512x272 RGBA8888 screen buffers in VRAM (0x000000-0x198000), flips latched at vblank (pspurp_flip.c)
+#define FB_BYTES (BUF_W * SCR_H * 4)
+static PspurpFlip flip;
+
 static void gu_init(void) {
 	sceGuInit();
 	sceGuStart(GU_DIRECT, gu_list);
@@ -217,6 +222,8 @@ static void gu_init(void) {
 	sceGuSync(0, 0);
 	sceDisplayWaitVblankStart();
 	sceGuDisplay(GU_TRUE);
+	void* bufs[3] = { (void*)0x04000000, (void*)(0x04000000 + FB_BYTES), (void*)(0x04000000 + 2 * FB_BYTES) };
+	pspurp_flip_init(&flip, 3, bufs, BUF_W, PSP_DISPLAY_PIXEL_FORMAT_8888);   // shows the cleared buffer 0
 	gu_ready = 1;
 }
 
@@ -225,7 +232,9 @@ struct Vertex { unsigned short u, v; short x, y, z; };
 static void draw(void) {
 	uint32_t* fb = bitsy_fb();
 	sceKernelDcacheWritebackRange(fb, BITSY_FB_W * BITSY_FB_H * 4);
+	void* buf = pspurp_flip_next_draw(&flip);   // neither on screen nor latched: never waits
 	sceGuStart(GU_DIRECT, gu_list);
+	sceGuDrawBufferList(GU_PSM_8888, pspurp_flip_vram_off(buf), BUF_W);
 	sceGuClearColor(bitsy_bg());
 	sceGuClear(GU_COLOR_BUFFER_BIT);
 	sceGuTexMode(GU_PSM_8888, 0, 0, 0);
@@ -244,8 +253,8 @@ static void draw(void) {
 	}
 	sceGuFinish();
 	sceGuSync(0, 0);
-	sceDisplayWaitVblankStart();
-	sceGuSwapBuffers();
+	pspurp_flip_present(&flip, buf);   // shown at the next vblank (no tearing)
+	pspurp_flip_pace(&flip);           // the frame clock: one frame per vblank, a slow frame never waits
 }
 
 static unsigned read_input(void) {
