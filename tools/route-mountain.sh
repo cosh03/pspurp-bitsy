@@ -1,6 +1,6 @@
 #!/bin/bash
 # Full playthrough of The Mountain (Bitsy 8.7) in the host harness; writes out/route-mountain.steps
-# (PPSSPP step list for tools/play.sh) and out/mountain.wav (the synth output). Run on moonfall.
+# (PPSSPP step list for tools/play.sh) and out/mountain.wav (the synth output). Run on the build host.
 cd "$(dirname "$0")/.." && gcc -O1 -g -Wall -Wno-misleading-indentation -fsanitize=address,undefined -o host/bitsy-host host/host_main.c src/bitsy.c -lm && mkdir -p out/mountain
 export ASAN_OPTIONS=detect_leaks=0 BITSY_EMU_STEPS=out/route-mountain.steps BITSY_WAV=out/mountain.wav
 ./host/bitsy-host data/mountain/game.bitsy data/mountain/font.txt out/mountain \

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Full playthrough of In the Pines (title -> ending -> restart) in the host harness; also writes the
-# matching PPSSPP step list to out/route.steps (for tools/play.sh). Run on moonfall.
+# matching PPSSPP step list to out/route.steps (for tools/play.sh). Run on the build host.
 cd "$(dirname "$0")/.." && gcc -O1 -g -Wall -Wno-misleading-indentation -fsanitize=address,undefined -o host/bitsy-host host/host_main.c src/bitsy.c -lm && mkdir -p out/host
 export ASAN_OPTIONS=detect_leaks=0 BITSY_EMU_STEPS=out/route.steps
 ./host/bitsy-host data/pines/game.bitsy data/pines/font.txt out/host \

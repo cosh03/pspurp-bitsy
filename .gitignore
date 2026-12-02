@@ -8,3 +8,4 @@ out/
 PARAM.SFO
 .chk/
 host/bitsy-host
+local.env

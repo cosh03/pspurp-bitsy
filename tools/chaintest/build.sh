@@ -1,9 +1,11 @@
 #!/bin/bash
-# Build host side (moonfall): EBOOT.PBP + import-table check. From the laptop: ../../sync.sh first
-# (rsyncs the repo), then ssh moonfall "bash -c 'cd ~/psp-easyrpg/bitsy-psp/tools/chaintest && ./build.sh'"
+# Build host side: EBOOT.PBP + import-table check. From the laptop: ../../sync.sh first
+# (rsyncs the repo), then on the build host: tools/chaintest/build.sh in its copy of the repo
 set -e
 cd "$(dirname "$0")"
-export PSPDEV=${PSPDEV:-$HOME/psp-easyrpg/tc/pspdev}
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+[ -f "$ROOT/local.env" ] && . "$ROOT/local.env"
+export PSPDEV=${PSPDEV:-/usr/local/pspdev}
 export PATH=$PSPDEV/bin:$PATH
 make
 rm -rf .chk && mkdir .chk && (cd .chk && unpack-pbp ../EBOOT.PBP >/dev/null)
