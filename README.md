@@ -107,4 +107,4 @@ per game in `data/<game>/` (your own extracted games; `data/` is git-ignored).
 
 ## License
 
-MIT – see [LICENSE](LICENSE).
+MIT – see [LICENSE](LICENSE). Copyright (c) 2026 PSPURP contributors.
