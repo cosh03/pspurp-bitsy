@@ -259,26 +259,47 @@ static void draw(void) {
 }
 
 // Per-game controls.cfg (PSPURP, pspurp-launcher docs/CONTROLS.md): ctl_btn[i] = PSP buttons that press Bitsy button
-// i (up down left right a start), built once at start. No file: the built-in layout below.
+// i (up down left right a start), built at start and again when the HOME menu signals a change (stage 3, live).
+// No file: the built-in layout below.
 static int ctl_active = 0, ctl_stick = 1;
 static unsigned ctl_btn[6];
 static const unsigned ctl_bits[6] = { BTN_UP, BTN_DOWN, BTN_LEFT, BTN_RIGHT, BTN_A, BTN_START };
+static char ctl_dir[256];
+// after a live reload: the Bitsy buttons still held under the new map read as released until let go (no stuck or
+// phantom press across the swap); ctl_block_next = take the snapshot at the next read
+static unsigned ctl_block = 0;
+static int ctl_block_next = 0;
 
-static void load_controls(const char* dir) {
+static void load_controls(const char* dir, int reload) {
 	static pspurp_controls c;
-	if (!pspurp_controls_load(&c, dir, "bitsy")) return;
 	static const char* const names[6] = { "up", "down", "left", "right", "a", "start" };
-	ctl_active = 1;
-	for (int i = 0; i < PCTL_N; i++) {
-		const char* v = c.act[i];
-		pspurp_action a;
-		while (pspurp_action_next(&v, &a))
-			if (!strcmp(a.kind, "bitsy"))
-				for (int k = 0; k < 6; k++) if (pctl_strieq(a.arg, names[k])) ctl_btn[k] |= pspurp_ctl_masks[i];
+	ctl_active = 0;
+	ctl_stick = 1;
+	memset(ctl_btn, 0, sizeof ctl_btn);
+	int have = pspurp_controls_load(&c, dir, "bitsy");
+	if (have) {
+		ctl_active = 1;
+		for (int i = 0; i < PCTL_N; i++) {
+			const char* v = c.act[i];
+			pspurp_action a;
+			while (pspurp_action_next(&v, &a))
+				if (!strcmp(a.kind, "bitsy"))
+					for (int k = 0; k < 6; k++) if (pctl_strieq(a.arg, names[k])) ctl_btn[k] |= pspurp_ctl_masks[i];
+		}
+		ctl_stick = !pctl_strieq(c.stick, "off") && !pctl_strieq(c.stick, "none");
+		lr_printf("controls", "preset=%s stick=%s up=%x down=%x left=%x right=%x a=%x start=%x", c.preset,
+		          ctl_stick ? "dpad" : "off", ctl_btn[0], ctl_btn[1], ctl_btn[2], ctl_btn[3], ctl_btn[4], ctl_btn[5]);
 	}
-	ctl_stick = !pctl_strieq(c.stick, "off") && !pctl_strieq(c.stick, "none");
-	lr_printf("controls", "preset=%s stick=%s up=%x down=%x left=%x right=%x a=%x start=%x", c.preset,
-	          ctl_stick ? "dpad" : "off", ctl_btn[0], ctl_btn[1], ctl_btn[2], ctl_btn[3], ctl_btn[4], ctl_btn[5]);
+	if (reload) {
+		char line[128];
+		snprintf(line, sizeof line, "controls: reloaded (preset %s)", have ? c.preset : "built-in");
+		log_line(line);
+		lr_line("note", line);
+		ctl_block_next = 1;
+	} else {
+		snprintf(ctl_dir, sizeof ctl_dir, "%s", dir);
+		pspurp_controls_watch(dir);
+	}
 }
 
 static unsigned read_input_mapped(const SceCtrlData* pad) {
@@ -296,7 +317,7 @@ static unsigned read_input_mapped(const SceCtrlData* pad) {
 	return b;
 }
 
-static unsigned read_input(void) {
+static unsigned read_input_raw(void) {
 	SceCtrlData pad;
 	sceCtrlPeekBufferPositive(&pad, 1);
 	if (ctl_active) return read_input_mapped(&pad);
@@ -317,6 +338,14 @@ static unsigned read_input(void) {
 		if (abs(dx) > abs(dy)) b |= dx < 0 ? BTN_LEFT : BTN_RIGHT;
 		else b |= dy < 0 ? BTN_UP : BTN_DOWN;
 	}
+	return b;
+}
+
+static unsigned read_input(void) {
+	if (pspurp_controls_changed()) load_controls(ctl_dir, 1);   // the HOME menu saved new controls (stage 3)
+	unsigned b = read_input_raw();
+	if (ctl_block_next) { ctl_block_next = 0; ctl_block = b; }
+	if (ctl_block) { ctl_block &= b; b &= ~ctl_block; }
 	return b;
 }
 
@@ -363,7 +392,7 @@ int main(int argc, char* argv[]) {
 		          lr_heap_kb_value() + fr, lr_heap_kb_value());
 		lr_milestone("booted");
 	}
-	load_controls(dir);
+	load_controls(dir, 0);
 	char path[320];
 	snprintf(path, sizeof path, "%s/game.bitsy", dir);
 	char* game = slurp(path);

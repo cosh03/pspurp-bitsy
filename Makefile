@@ -4,7 +4,7 @@ OBJS = src/bitsy.o psp/main.o psp/audio.o psp/psp_exec.o psp/lastrun.o psp/pspur
 
 OPT ?= -O2 -g
 VERSION ?= dev
-CFLAGS = $(OPT) -G0 -Wall -Wno-unused -Wno-misleading-indentation -std=gnu99 -MMD -MP -DBITSY_PSP_VERSION=\"$(VERSION)\"
+CFLAGS = $(OPT) -G0 -Wall -Wno-unused -Wno-misleading-indentation -std=gnu99 -MMD -MP -DBITSY_PSP_VERSION=\"$(VERSION)\" $(EXTRA_CFLAGS)
 # make SUSPEND_TEST=1: debug build with L+R+Select = simulated sleep/resume (never ship it)
 ifeq ($(SUSPEND_TEST),1)
 CFLAGS += -DBITSY_SUSPEND_TEST
