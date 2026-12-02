@@ -29,6 +29,7 @@
 #include "psp_exec.h"
 #include "lastrun.h"
 #include "pspurp_flip.h"
+#include "pspurp_controls.h"
 
 PSP_MODULE_INFO("BitsyPSP", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -257,9 +258,48 @@ static void draw(void) {
 	pspurp_flip_pace(&flip);           // the frame clock: one frame per vblank, a slow frame never waits
 }
 
+// Per-game controls.cfg (PSPURP, pspurp-launcher docs/CONTROLS.md): ctl_btn[i] = PSP buttons that press Bitsy button
+// i (up down left right a start), built once at start. No file: the built-in layout below.
+static int ctl_active = 0, ctl_stick = 1;
+static unsigned ctl_btn[6];
+static const unsigned ctl_bits[6] = { BTN_UP, BTN_DOWN, BTN_LEFT, BTN_RIGHT, BTN_A, BTN_START };
+
+static void load_controls(const char* dir) {
+	static pspurp_controls c;
+	if (!pspurp_controls_load(&c, dir, "bitsy")) return;
+	static const char* const names[6] = { "up", "down", "left", "right", "a", "start" };
+	ctl_active = 1;
+	for (int i = 0; i < PCTL_N; i++) {
+		const char* v = c.act[i];
+		pspurp_action a;
+		while (pspurp_action_next(&v, &a))
+			if (!strcmp(a.kind, "bitsy"))
+				for (int k = 0; k < 6; k++) if (pctl_strieq(a.arg, names[k])) ctl_btn[k] |= pspurp_ctl_masks[i];
+	}
+	ctl_stick = !pctl_strieq(c.stick, "off") && !pctl_strieq(c.stick, "none");
+	lr_printf("controls", "preset=%s stick=%s up=%x down=%x left=%x right=%x a=%x start=%x", c.preset,
+	          ctl_stick ? "dpad" : "off", ctl_btn[0], ctl_btn[1], ctl_btn[2], ctl_btn[3], ctl_btn[4], ctl_btn[5]);
+}
+
+static unsigned read_input_mapped(const SceCtrlData* pad) {
+	unsigned p = pad->Buttons, b = 0;
+	const unsigned quit = PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER | PSP_CTRL_START;
+	if ((p & quit) == quit) { exit_requested = 1; p &= ~quit; }   // reserved: L + R + Start quits
+	if (ctl_stick) {   // stick = d-pad (dominant axis, 40% dead zone)
+		int dx = (int)pad->Lx - 128, dy = (int)pad->Ly - 128;
+		if (abs(dx) > 52 || abs(dy) > 52) {
+			if (abs(dx) > abs(dy)) p |= dx < 0 ? PSP_CTRL_LEFT : PSP_CTRL_RIGHT;
+			else p |= dy < 0 ? PSP_CTRL_UP : PSP_CTRL_DOWN;
+		}
+	}
+	for (int k = 0; k < 6; k++) if (p & ctl_btn[k]) b |= ctl_bits[k];
+	return b;
+}
+
 static unsigned read_input(void) {
 	SceCtrlData pad;
 	sceCtrlPeekBufferPositive(&pad, 1);
+	if (ctl_active) return read_input_mapped(&pad);
 	unsigned b = 0;
 	if (pad.Buttons & PSP_CTRL_UP) b |= BTN_UP;
 	if (pad.Buttons & PSP_CTRL_DOWN) b |= BTN_DOWN;
@@ -323,6 +363,7 @@ int main(int argc, char* argv[]) {
 		          lr_heap_kb_value() + fr, lr_heap_kb_value());
 		lr_milestone("booted");
 	}
+	load_controls(dir);
 	char path[320];
 	snprintf(path, sizeof path, "%s/game.bitsy", dir);
 	char* game = slurp(path);
