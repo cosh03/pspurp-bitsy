@@ -1,3 +1,5 @@
+<p align="center"><a href="https://github.com/cosh03/pspurp"><img src="https://raw.githubusercontent.com/cosh03/pspurp/main/assets/brand/pspurp-logo-horizontal-2x.png" width="568" alt="PSPURP – PSP Ultimate Revival Project"></a></p>
+
 # PSPURP – Bitsy Player for PSP
 
 **Bitsy on PSP: a native Bitsy game player for custom firmware PSP homebrew – Bitsy 6.x, 7.x and 8.x games
