@@ -85,7 +85,9 @@ static int home_watchdog(SceSize args, void* argp) {
 	lr_line("note", "HOME: the main loop did not leave within 3 s");
 	leave("home");
 }
-// Sleep/resume: flags only (no file I/O, no locks). The audio threads park while psp_suspending is set and reopen
+// Sleep/resume: flags, plus lr_suspend (card-write safety, HW 2026-12-04: a card write across a suspend + wake lost
+// the card's whole free space): it takes the card locks (3 s for a write in flight), syncs and keeps them while
+// asleep, and gives them back 500 ms after resume. The audio threads park while psp_suspending is set and reopen
 // the music after psp_resume_gen changes; the main loop logs both (bitsy.log + lastrun.log).
 static volatile SceUInt64 suspend_at_us, resume_at_us;
 static volatile unsigned suspends;
@@ -93,7 +95,9 @@ static int power_callback(int unknown, int flags, void* arg) {
 	if (flags & (PSP_POWER_CB_SUSPENDING | PSP_POWER_CB_STANDBY)) {
 		if (!psp_suspending) { suspend_at_us = sceKernelGetSystemTimeWide(); suspends++; }
 		psp_suspending = 1;
+		lr_suspend(1);
 	} else if (flags & PSP_POWER_CB_RESUME_COMPLETE) {
+		lr_suspend(0);
 		resume_at_us = sceKernelGetSystemTimeWide();
 		psp_suspending = 0;
 		psp_resume_gen++;
@@ -465,6 +469,7 @@ int main(int argc, char* argv[]) {
 	unsigned frames = 0, worst_us = 0, under0 = 0;
 	SceUInt64 lr_t = t_prev, f_prev = t_prev;
 	while (!exit_requested) {
+		lr_mem_low();   // memory floor poll (card-write safety: below 1 MB free no log write reaches the card)
 		if (seen_suspends != suspends || seen_gen != psp_resume_gen) {
 			char sl[160];
 			if (seen_suspends != suspends) {
