@@ -28,6 +28,8 @@ unsigned lr_measure_heap_kb(void);
 unsigned lr_heap_kb_value(void);
 /* seconds since lr_start, in tenths */
 unsigned lr_tenths(void);
+int lr_io_lock(void);    /* shared lock for the player's other card log: 1 s, 0 = drop the write */
+void lr_io_unlock(void);
 #ifdef __cplusplus
 }
 #endif

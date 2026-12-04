@@ -46,14 +46,23 @@ static volatile int exit_requested;
 static char own_dir[256] = "ms0:/PSP/GAME/InThePines";
 static char return_path[256];
 static char log_path[320];
+/* bitsy.log: one writer at a time (the PSP FAT driver corrupts the card with two handles on one file, HW 2026-12-04);
+ * log_open() returns NULL when the log is busy for 1 s (the line is dropped) and log_close() releases the lock. */
+static FILE* log_open(const char* mode) {
+	if (!log_path[0] || !lr_io_lock()) return NULL;
+	FILE* f = fopen(log_path, mode);
+	if (!f) lr_io_unlock();
+	return f;
+}
+static void log_close(FILE* f) { fclose(f); lr_io_unlock(); }
 static void log_stats(const char* when) {
-	FILE* f = fopen(log_path, "a");
+	FILE* f = log_open("a");
 	if (!f) return;
 	PspAudioStats* s = &psp_audio_stats;
 	fprintf(f, "%s: %s blocks=%u underruns=%u mp3_restarts=%u decoded=%u max_read=%uus max_decode=%uus reopens=%u out_errors=%u\n", when,
 		psp_audio_status(), s->blocks, s->underruns, s->loops, s->decoded_frames, s->max_read_us, s->max_decode_us,
 		s->reopens, s->out_errors);
-	fclose(f);
+	log_close(f);
 }
 static unsigned int __attribute__((aligned(64))) gu_list[8192];
 
@@ -104,8 +113,8 @@ static int callback_thread(SceSize args, void* argp) {
 }
 
 static void log_line(const char* text) {
-	FILE* f = log_path[0] ? fopen(log_path, "a") : NULL;
-	if (f) { fprintf(f, "%s\n", text); fclose(f); }
+	FILE* f = log_open("a");
+	if (f) { fprintf(f, "%s\n", text); log_close(f); }
 }
 
 #ifdef BITSY_SUSPEND_TEST
@@ -158,8 +167,8 @@ static void leave(const char* reason) {
 		const char* av[2] = { return_path, tag };
 		lr_leave(return_path);
 		psp_exec_eboot(return_path, 2, av, own_dir, err, sizeof err);
-		FILE* f = log_path[0] ? fopen(log_path, "a") : NULL;
-		if (f) { fprintf(f, "return failed: %s\n", err); fclose(f); }
+		FILE* f = log_open("a");
+		if (f) { fprintf(f, "return failed: %s\n", err); log_close(f); }
 		lr_printf("note", "chain-load failed: %s", err);
 	}
 	lr_leave(NULL);
@@ -175,7 +184,7 @@ static void fatal(const char* msg) {
 	if (in_fatal++) leave("error");
 	if (!msg || !*msg) msg = "Error (details in lastrun.log)";
 	lr_line("error", msg);
-	if (log_path[0]) { FILE* f = fopen(log_path, "a"); if (f) { fprintf(f, "error: %s\n", msg); fclose(f); } }
+	{ FILE* f = log_open("a"); if (f) { fprintf(f, "error: %s\n", msg); log_close(f); } }
 	if (gu_ready) sceGuSync(0, 0);
 	pspDebugScreenInitEx((void*)0x44000000, PSP_DISPLAY_PIXEL_FORMAT_8888, 1);
 	pspDebugScreenSetBackColor(0xFF1E1212);   /* PSPURP theme bg #12121E (pspurp-theme/theme.json) */
@@ -379,10 +388,10 @@ int main(int argc, char* argv[]) {
 	}
 	const int shared = strcmp(dir, own_dir) != 0;
 	snprintf(log_path, sizeof log_path, "%s/bitsy.log", dir);
-	FILE* lf = fopen(log_path, "w");
+	FILE* lf = log_open("w");
 	if (lf) {
 		fprintf(lf, "bitsy-psp: argv0=%s game=%s return=%s\n", argc > 0 ? argv[0] : "", dir, return_path[0] ? return_path : "none");
-		fclose(lf);
+		log_close(lf);
 	}
 
 	{	// lastrun.log in the game folder
@@ -435,10 +444,10 @@ int main(int argc, char* argv[]) {
 	FILE* m = fopen(path, "rb");
 	if (m) fclose(m);
 	psp_audio_start(m ? path : NULL, music_vol);
-	lf = fopen(log_path, "a");
+	lf = log_open("a");
 	if (lf) {
 		fprintf(lf, "bitsy-psp: %s, hold %d/%d ms, music %d%%, sound %d%%\n", psp_audio_status(), hold_delay, hold_repeat, music_vol, sound_vol);
-		fclose(lf);
+		log_close(lf);
 	}
 
 	sceCtrlSetSamplingCycle(0);
