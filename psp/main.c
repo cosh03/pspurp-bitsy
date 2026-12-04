@@ -34,6 +34,9 @@
 PSP_MODULE_INFO("BitsyPSP", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 PSP_HEAP_SIZE_KB(-1024);
+PSP_HEAP_THRESHOLD_SIZE_KB(3072);   /* this PSPSDK ignores a negative heap size: the heap is the largest free block minus
+                                     * this threshold (default 512 KB). 3 MB stay outside it: thread stacks, audio and the
+                                     * PSPURP HOME menu's 272 KB overlay (without it HOME fell through to the XMB dialog) */
 
 #define SCR_W 480
 #define SCR_H 272
@@ -498,7 +501,7 @@ int main(int argc, char* argv[]) {
 		t_prev += (SceUInt64)dt * 1000;
 		bitsy_update(dt, held, pressed);
 		draw();
-		if (++frames == 1) lr_milestone("first_frame");
+		if (++frames == 1) { lr_milestone("first_frame"); lr_printf("mem", "after_init free_kb=%u max_kb=%u (the HOME menu overlay needs a 272 KB block)", (unsigned)sceKernelTotalFreeMemSize() / 1024, (unsigned)sceKernelMaxFreeMemSize() / 1024); }
 		if ((unsigned)(now - f_prev) > worst_us) worst_us = (unsigned)(now - f_prev);
 		f_prev = now;
 		if (now - log_t >= 30000000ULL) {
