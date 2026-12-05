@@ -6,8 +6,10 @@
 // Script evaluation is eager (the whole script runs when the dialog starts); everything that
 // Bitsy 8 does lazily while the dialog is shown (exit, end, palette/avatar/tune/blip changes) is
 // queued as a control entry in the dialog buffer and runs when the reader reaches it.
-// Not implemented: drawings in text ({drwt}/{printSprite}...), {property}/locked exits, sprite
-// walking paths, right-to-left text, LOREZ text mode.
+// Also: drawings in text ({drwt}/{drws}/{drwi}, 6.x {printTile}/{printSprite}/{printItem}),
+// {property locked} on exit and ending dialogs, FONT / DEFAULT_FONT (custom fonts in the game data),
+// TEXT_DIRECTION RTL (+ Bitsy's Arabic shaping), the LOREZ text mode flag (! TXT_MODE 1).
+// Not ported: 6.x sprite walkingPath (the engine never fills it; dead click-to-walk leftover).
 #include "bitsy.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -52,6 +54,7 @@ typedef struct {
 	int wall;      // -1 = not set (room WAL list), 0/1
 	char* dlg;     // dialog id (NULL = default)
 	char* blip;
+	char* name;
 } Drawing;
 
 typedef struct { int r, g, b; } Rgb;
@@ -59,8 +62,11 @@ typedef struct { int r, g, b; } Rgb;
 typedef struct { char* id; char* name; Rgb c[MAXCOL]; int n; } Palette;
 
 typedef struct { int item; int x, y; } ItemPlace;
-typedef struct { int x, y; char* dest; int destRoom; int dx, dy; char* fx; char* dlg; } Exit;
-typedef struct { char* id; int x, y; } EndPlace;
+typedef enum { V_NULL, V_NUM, V_BOOL, V_STR } VType;
+typedef struct { VType t; double n; const char* s; } Value;
+// property.locked lives on the exit / ending (Bitsy: state.exits / state.endings, reset by initRoom)
+typedef struct { int x, y; char* dest; int destRoom; int dx, dy; char* fx; char* dlg; Value locked; } Exit;
+typedef struct { char* id; int x, y; Value locked; } EndPlace;
 
 typedef struct {
 	char* id; char* name;
@@ -114,6 +120,8 @@ static char* title;
 static int room_format, ver_maj = -1, ver_min = -1, dlg_compat;
 static float ver_comment = -1;
 static int v8;                 // 7.x+ behaviour
+static int text_rtl;           // TEXT_DIRECTION RTL
+static int txt_lorez;          // ! TXT_MODE 1: text at 1x (8.x)
 static int player_idx = -1;
 static int cur_room = -1;
 static int ava_idx = -1;       // avatar drawing override (sprite index), -1 = player
@@ -363,7 +371,7 @@ static int parse_drawing_props(int i, Drawing* d, Sprite* s) {
 			else if (!strcmp(a, "false")) d->wall = 0;
 		} else if (is_type(l, "DLG")) d->dlg = get_id(l);
 		else if (is_type(l, "BLIP")) d->blip = get_id(l);
-		else if (is_type(l, "NAME") && s) s->name = get_name(l);
+		else if (is_type(l, "NAME")) { d->name = get_name(l); if (s) s->name = d->name; }
 		else if (is_type(l, "POS") && s) {
 			char* rm = get_arg(l, 1);
 			char* co = get_arg(l, 2);
@@ -514,7 +522,7 @@ static int parse_blip(int i) {
 
 static int parse_world(const char* text) {
 	split_lines(text);
-	room_format = 0; ver_maj = ver_min = -1; ver_comment = -1; dlg_compat = 0;
+	room_format = 0; ver_maj = ver_min = -1; ver_comment = -1; dlg_compat = 0; text_rtl = 0; txt_lorez = 0;
 	// version first: it decides how scripts are read
 	for (int k = 0; k < nlines && k < 64; k++) {
 		const char* l = lines[k];
@@ -551,11 +559,14 @@ static int parse_world(const char* text) {
 			vardefs[nvardefs].value = astrdup(L(i + 1) ? L(i + 1) : "");
 			nvardefs++;
 			i += 2;
-		} else if (is_type(l, "TUNE")) i = parse_tune(i);
+		} else if (is_type(l, "TEXT_DIRECTION")) { text_rtl = !strcmp(get_arg(l, 1), "RTL"); i++; }
+		else if (is_type(l, "FONT")) { i++; while (i < nlines && lines[i][0]) i++; } // read by bitsy_load
+		else if (is_type(l, "TUNE")) i = parse_tune(i);
 		else if (is_type(l, "BLIP")) i = parse_blip(i);
 		else if (l[0] == '!') {
 			if (strstr(l, "ROOM_FORMAT")) room_format = atoi(get_arg(l, 2));
 			if (strstr(l, "DLG_COMPAT")) dlg_compat = atoi(get_arg(l, 2));
+			if (strstr(l, "TXT_MODE")) txt_lorez = atoi(get_arg(l, 2)) == 1;
 			i++;
 		} else i++;
 	}
@@ -615,7 +626,12 @@ static int font_w = 6, font_h = 8;
 static Glyph invalid_glyph;
 
 static void load_font(const char* text) {
-	// parsed once into malloc'd memory (survives restarts)
+	// parsed once into malloc'd memory (survives restarts). Bitsy font.js: SIZE w h, CHAR n,
+	// optional CHAR_SIZE / CHAR_OFFSET / CHAR_SPACING, then one row per char pixel row.
+	if (glyphs) { for (int i = 0; i < nglyphs; i++) free(glyphs[i].data); free(glyphs); glyphs = NULL; }
+	free(invalid_glyph.data); invalid_glyph.data = NULL;
+	font_w = 6; font_h = 8;
+	if (!text) text = "";
 	const char* p = text;
 	int maxcp = 255;
 	while ((p = strstr(p, "\nCHAR "))) { int cp = atoi(p + 6); if (cp > maxcp && cp < 0x10000) maxcp = cp; p += 6; }
@@ -653,17 +669,61 @@ static void load_font(const char* text) {
 					if (g->w < 1) g->w = 1;
 					if (g->w > 32) g->w = 32;
 					if (g->h > 32) g->h = 32;
-					g->data = calloc(g->w * (g->h > font_h ? g->h : font_h), 1);
+					if (g->h < 1) g->h = 1;
+					g->data = calloc(g->w * g->h, 1);
 				}
 				for (int x = 0; x < g->w && line[x]; x++) if (row < g->h) g->data[row * g->w + x] = line[x] == '1';
 				row++;
-				if (row >= font_h) cur = -1;
+				if (row >= g->h) cur = -1;
 			}
 		}
 		if (!e) break;
 		p = e + 1;
 	}
+	// Bitsy draws a missing character as a box (font size, last column and row empty)
 	invalid_glyph.w = font_w; invalid_glyph.h = font_h; invalid_glyph.spacing = font_w;
+	invalid_glyph.data = calloc(font_w * font_h > 0 ? font_w * font_h : 1, 1);
+	for (int y = 0; y < font_h - 1; y++) for (int x = 0; x < font_w - 1; x++) invalid_glyph.data[y * font_w + x] = 1;
+}
+// start of the line in text that begins with "key " (or is exactly key), NULL if none
+static const char* find_line(const char* text, const char* key) {
+	size_t n = strlen(key);
+	for (const char* p = text; p && *p; ) {
+		if (!strncmp(p, key, n) && (p[n] == ' ' || p[n] == '\n' || p[n] == '\r' || p[n] == 0)) return p;
+		p = strchr(p, '\n');
+		if (p) p++;
+	}
+	return NULL;
+}
+// the game's own FONT <name> block (Bitsy: a FONT block in the game data registers that font; it
+// is used when DEFAULT_FONT names it), malloc'd up to the first empty line, or NULL
+static char* embedded_font(const char* gamedata, const char* name) {
+	for (const char* p = gamedata; (p = find_line(p, "FONT")); ) {
+		const char* a = p + 4; while (*a == ' ') a++;
+		size_t nl = strlen(name);
+		const char* e = p;
+		while (*e) { // block ends at an empty line
+			const char* nx = strchr(e, '\n');
+			if (!nx) { e += strlen(e); break; }
+			if (nx[1] == '\n' || (nx[1] == '\r' && nx[2] == '\n') || nx[1] == 0) { e = nx; break; }
+			e = nx + 1;
+		}
+		if (!strncmp(a, name, nl) && (a[nl] == '\n' || a[nl] == '\r' || a[nl] == ' ')) { char* r = malloc(e - p + 1); if (r) { memcpy(r, p, e - p); r[e - p] = 0; } return r; }
+		p = e;
+	}
+	return NULL;
+}
+// DEFAULT_FONT of the game data ("ascii_small" when absent), written to out; 1 = the game has it
+int bitsy_font_name(const char* gamedata, char* out, int n) {
+	const char* l = gamedata ? find_line(gamedata, "DEFAULT_FONT") : NULL;
+	int k = 0;
+	if (l) { l += 12; while (*l == ' ') l++; while (l[k] && l[k] != '\n' && l[k] != '\r' && l[k] != ' ' && k < n - 1) k++; }
+	if (k == 0) snprintf(out, n, "ascii_small");
+	else { memcpy(out, l, k); out[k] = 0; }
+	char* f = gamedata ? embedded_font(gamedata, out) : NULL;
+	int has = f != NULL;
+	free(f);
+	return has;
 }
 static const Glyph* glyph(int cp) {
 	if (cp >= 0 && cp < nglyphs && glyphs[cp].data) return &glyphs[cp];
@@ -672,8 +732,6 @@ static const Glyph* glyph(int cp) {
 
 // ---------------------------------------------------------------------------------------------
 // variables
-typedef enum { V_NULL, V_NUM, V_BOOL, V_STR } VType;
-typedef struct { VType t; double n; const char* s; } Value;
 static struct { char* name; Value v; } vars[256]; static int nvars;
 
 static Value vnull(void) { Value v = { V_NULL, 0, NULL }; return v; }
@@ -1445,18 +1503,20 @@ static Rgb color_at(int idx) {
 // ---------------------------------------------------------------------------------------------
 // dialog buffer
 enum { FX_WVY = 1, FX_SHK = 2 };
-enum { CK_GLYPH, CK_ACTION, CK_PAGEBREAK };
+enum { CK_GLYPH, CK_ACTION, CK_PAGEBREAK, CK_DRAWING };
+enum { DS_TILE, DS_SPRITE, DS_ITEM };
 enum { COL_DEFAULT = -1, COL_RBW = -2 };
 #define MAXPAGES 256
 #define MAXROWCH 128
-typedef struct { uint16_t cp; uint8_t kind, fx, fired; int8_t color; int16_t action; } DChar;
+typedef struct { uint16_t cp; uint8_t kind, fx, fired; int8_t color; int16_t action; uint8_t dsrc; } DChar; // drawing: cp = index, dsrc = DS_*
 typedef struct { DChar c[2][MAXROWCH]; int len[2]; int rows; } Page;
 static Page* pages; static int npages;
 static int page_i, row_i, char_i;
 static int next_char_timer, ready_to_continue, dialog_active, after_manual_pb;
 static float effect_time;
 static int centered;
-static const int PIXELS_PER_ROW = 192;
+// dialog.js GetPixelsPerRow: (104 - 2 * 4) * text scale
+static int pixels_per_row(void) { return txt_lorez ? 96 : 192; }
 // effect stack (name, parameter)
 static struct { char name[8]; int param; } fxstack[32]; static int nfx;
 
@@ -1502,9 +1562,14 @@ static void cur_fx(uint8_t* fx, int8_t* color) {
 	}
 }
 
+static int dchar_spacing(const DChar* d) {
+	if (d->kind == CK_GLYPH) return glyph(d->cp)->spacing;
+	if (d->kind == CK_DRAWING) return 8; // DialogDrawingChar: 8x8, spacing 8
+	return 0;
+}
 static int row_width(int p, int r) {
 	int w = 0;
-	for (int k = 0; k < pages[p].len[r]; k++) if (pages[p].c[r][k].kind == CK_GLYPH) w += glyph(pages[p].c[r][k].cp)->spacing;
+	for (int k = 0; k < pages[p].len[r]; k++) w += dchar_spacing(&pages[p].c[r][k]);
 	return w;
 }
 static int utf8_next(const char** s) {
@@ -1518,10 +1583,62 @@ static int utf8_next(const char** s) {
 	*s = (const char*)p;
 	return c;
 }
-static int str_width(const char* s, int n) {
-	int w = 0; const char* e = s + n;
-	while (s < e) w += glyph(utf8_next(&s))->spacing;
-	return w;
+// Arabic contextual forms (dialog.js ArabicHandler, applied per word before layout)
+static const uint16_t AR_FORMS[46][4] = { // 0x0621..0x064E: isolated, final, initial, middle (dialog.js)
+	{ 0xFE80, 0xFE80, 0xFE80, 0xFE80 }, { 0xFE81, 0xFE82, 0xFE81, 0xFE82 }, { 0xFE83, 0xFE84, 0xFE83, 0xFE84 },
+	{ 0xFE85, 0xFE86, 0xFE85, 0xFE86 }, { 0xFE87, 0xFE88, 0xFE87, 0xFE88 }, { 0xFE89, 0xFE8A, 0xFE8B, 0xFE8C },
+	{ 0xFE8D, 0xFE8E, 0xFE8D, 0xFE8E }, { 0xFE8F, 0xFE90, 0xFE91, 0xFE92 }, { 0xFE93, 0xFE94, 0xFE93, 0xFE94 },
+	{ 0xFE95, 0xFE96, 0xFE97, 0xFE98 }, { 0xFE99, 0xFE9A, 0xFE9B, 0xFE9C }, { 0xFE9D, 0xFE9E, 0xFE9F, 0xFEA0 },
+	{ 0xFEA1, 0xFEA2, 0xFEA3, 0xFEA4 }, { 0xFEA5, 0xFEA6, 0xFEA7, 0xFEA8 }, { 0xFEA9, 0xFEAA, 0xFEA9, 0xFEAA },
+	{ 0xFEAB, 0xFEAC, 0xFEAB, 0xFEAC }, { 0xFEAD, 0xFEAE, 0xFEAD, 0xFEAE }, { 0xFEAF, 0xFEB0, 0xFEAF, 0xFEB0 },
+	{ 0xFEB1, 0xFEB2, 0xFEB3, 0xFEB4 }, { 0xFEB5, 0xFEB6, 0xFEB7, 0xFEB8 }, { 0xFEB9, 0xFEBA, 0xFEBB, 0xFEBC },
+	{ 0xFEBD, 0xFEBE, 0xFEBF, 0xFEC0 }, { 0xFEC1, 0xFEC2, 0xFEC3, 0xFEC4 }, { 0xFEC5, 0xFEC6, 0xFEC7, 0xFEC8 },
+	{ 0xFEC9, 0xFECA, 0xFECB, 0xFECC }, { 0xFECD, 0xFECE, 0xFECF, 0xFED0 }, { 0x0000, 0x0000, 0x0000, 0x0000 },
+	{ 0x0000, 0x0000, 0x0000, 0x0000 }, { 0x0000, 0x0000, 0x0000, 0x0000 }, { 0x0000, 0x0000, 0x0000, 0x0000 },
+	{ 0x0000, 0x0000, 0x0000, 0x0000 }, { 0x0640, 0x0640, 0x0640, 0x0640 }, { 0xFED1, 0xFED2, 0xFED3, 0xFED4 },
+	{ 0xFED5, 0xFED6, 0xFED7, 0xFED8 }, { 0xFED9, 0xFEDA, 0xFEDB, 0xFEDC }, { 0xFEDD, 0xFEDE, 0xFEDF, 0xFEE0 },
+	{ 0xFEE1, 0xFEE2, 0xFEE3, 0xFEE4 }, { 0xFEE5, 0xFEE6, 0xFEE7, 0xFEE8 }, { 0xFEE9, 0xFEEA, 0xFEEB, 0xFEEC },
+	{ 0xFEED, 0xFEEE, 0xFEED, 0xFEEE }, { 0xFEEF, 0xFEF0, 0xFBE8, 0xFBE9 }, { 0xFEF1, 0xFEF2, 0xFEF3, 0xFEF4 },
+	{ 0xFEF5, 0xFEF6, 0xFEF5, 0xFEF6 }, { 0xFEF7, 0xFEF8, 0xFEF7, 0xFEF8 }, { 0xFEF9, 0xFEFA, 0xFEF9, 0xFEFA },
+	{ 0xFEFB, 0xFEFC, 0xFEFB, 0xFEFC },
+};
+static const uint16_t AR_DISCONNECTED[] = { 0x0621, 0x0622, 0x0623, 0x0624, 0x0625, 0x0627, 0x062f, 0x0630, 0x0631, 0x0632, 0x0648, 0x0649, 0x064b, 0x064c, 0x064d, 0x064e };
+
+static int is_arabic(int c) { return c >= 0x0621 && c <= 0x064E; }
+static int ar_disconnected(int c) {
+	for (unsigned i = 0; i < sizeof AR_DISCONNECTED / sizeof AR_DISCONNECTED[0]; i++) if (AR_DISCONNECTED[i] == c) return 1;
+	return 0;
+}
+static int shape_arabic(const int* w, int n, int* out) {
+	int k = 0;
+	for (int i = 0; i < n; i++) {
+		int c = w[i];
+		if (!is_arabic(c)) { out[k++] = c; continue; }
+		int prev = i - 1 >= 0 && is_arabic(w[i - 1]) && !ar_disconnected(w[i - 1]);
+		int next = i + 1 < n && is_arabic(w[i + 1]) && !ar_disconnected(c);
+		int form = !prev && !next ? 0 : prev && !next ? 1 : !prev && next ? 2 : 3;
+		if (c == 0x0644 && next) { // lam + alef ligatures
+			int nc = w[i + 1], sp = nc == 0x0622 ? 0x064B : nc == 0x0623 ? 0x064C : nc == 0x0625 ? 0x064D : nc == 0x0627 ? 0x064E : 0;
+			if (sp) { out[k++] = AR_FORMS[sp - 0x0621][form]; i++; continue; }
+		}
+		out[k++] = form == 0 ? c : AR_FORMS[c - 0x0621][form];
+	}
+	return k;
+}
+#define MAXWORD 256
+// one space separated word as code points (shaped when it has Arabic letters)
+static int word_cps(const char* s, int n, int* out) {
+	int tmp[MAXWORD], k = 0, ar = 0;
+	const char* e = s + n;
+	while (s < e && k < MAXWORD) { tmp[k] = utf8_next(&s); ar |= is_arabic(tmp[k]); k++; }
+	if (ar) return shape_arabic(tmp, k, out);
+	memcpy(out, tmp, sizeof(int) * k);
+	return k;
+}
+static int cps_width(const int* w, int n) {
+	int x = 0;
+	for (int i = 0; i < n; i++) x += glyph(w[i])->spacing;
+	return x;
 }
 static DChar* push_char(int p, int r) {
 	if (pages[p].len[r] >= MAXROWCH) return NULL;
@@ -1530,14 +1647,12 @@ static DChar* push_char(int p, int r) {
 	d->action = -1;
 	return d;
 }
-static void add_word(int p, int r, const char* s, int n) {
-	const char* e = s + n;
+static void add_word(int p, int r, const int* w, int n) {
 	uint8_t fx; int8_t col;
 	cur_fx(&fx, &col);
-	while (s < e) {
-		int cp = utf8_next(&s);
+	for (int i = 0; i < n; i++) {
 		DChar* d = push_char(p, r);
-		if (d) { d->cp = cp; d->kind = CK_GLYPH; d->fx = fx; d->color = col; }
+		if (d) { d->cp = w[i]; d->kind = CK_GLYPH; d->fx = fx; d->color = col; }
 	}
 }
 static int new_page(void) {
@@ -1550,25 +1665,27 @@ static void db_add_text(const char* str) {
 	int p = npages - 1, r = pages[p].rows - 1;
 	const char* s = str;
 	int first = 1;
+	static const int space = ' ';
+	int w[MAXWORD];
 	for (;;) {
 		const char* sp = strchr(s, ' ');
-		int wl = sp ? (int)(sp - s) : (int)strlen(s);
+		int n = word_cps(s, sp ? (int)(sp - s) : (int)strlen(s), w);
 		int spw = first ? 0 : glyph(' ')->spacing;
-		int wordLength = spw + str_width(s, wl);
+		int wordLength = spw + cps_width(w, n);
 		int rowLength = row_width(p, r);
 		if (after_manual_pb) {
 			p = new_page(); r = 0;
-			add_word(p, r, s, wl);
+			add_word(p, r, w, n);
 			after_manual_pb = 0;
-		} else if (rowLength + wordLength <= PIXELS_PER_ROW || rowLength <= 0) {
-			if (!first) add_word(p, r, " ", 1);
-			add_word(p, r, s, wl);
+		} else if (rowLength + wordLength <= pixels_per_row() || rowLength <= 0) {
+			if (!first) add_word(p, r, &space, 1);
+			add_word(p, r, w, n);
 		} else if (r == 0) {
 			pages[p].rows = 2; r = 1;
-			add_word(p, r, s, wl);
+			add_word(p, r, w, n);
 		} else {
 			p = new_page(); r = 0;
-			add_word(p, r, s, wl);
+			add_word(p, r, w, n);
 		}
 		first = 0;
 		if (!sp) break;
@@ -1578,6 +1695,18 @@ static void db_add_text(const char* str) {
 	Page* lp = &pages[npages - 1];
 	if (lp->len[lp->rows - 1] == 0) lp->rows--;
 	if (lp->rows == 0) { if (npages > 1) npages--; else lp->rows = 1; }
+	dialog_active = 1;
+}
+// dialog.js AddDrawing: an 8x8 drawing (frame 0) laid out like one 8 px wide character
+static void db_add_drawing(int src, int idx) {
+	int p = npages - 1, r = pages[p].rows - 1;
+	int rowLength = row_width(p, r);
+	if (after_manual_pb) { p = new_page(); r = 0; after_manual_pb = 0; }
+	else if (rowLength + 8 <= pixels_per_row() || rowLength <= 0) {}
+	else if (r == 0) { pages[p].rows = 2; r = 1; }
+	else { p = new_page(); r = 0; }
+	DChar* d = push_char(p, r);
+	if (d) { d->kind = CK_DRAWING; d->cp = idx; d->dsrc = src; cur_fx(&d->fx, &d->color); }
 	dialog_active = 1;
 }
 static void db_add_linebreak(void) {
@@ -1707,9 +1836,30 @@ static const char* to_str(Value v) {
 	}
 }
 
+// the object whose script is running (Bitsy's objectContext: exits and endings, property "locked")
+static Value* cur_obj_locked;
+static Drawing* drawing_at(int src, int i) { return src == DS_TILE ? &tiles[i] : src == DS_SPRITE ? &sprites[i].d : &items[i]; }
+// drwt / drws / drwi: a name first, else an id (script.js drawTileFunc...)
+static int find_drawing(int src, const char* key) {
+	int n = src == DS_TILE ? ntiles : src == DS_SPRITE ? nsprites : nitems;
+	for (int i = 0; i < n; i++) { const char* nm = drawing_at(src, i)->name; if (nm && !strcmp(nm, key)) return i; }
+	for (int i = 0; i < n; i++) { const char* id = drawing_at(src, i)->id; if (id && !strcmp(id, key)) return i; }
+	return -1;
+}
 static Value eval(Node* n);
 static Value eval_func(Node* n) {
 	Value args[8]; int na = 0;
+	if (v8 && !strcmp(n->name, "property")) {
+		// script.js: the first argument must be a bare symbol (its name is used, not its value);
+		// only existing properties of the running object can be read or set
+		Node* a0 = n->first;
+		if (!a0 || a0->type != N_VAR) return vnull();
+		for (Node* a = a0->next; a && na < 8; a = a->next) args[na++] = eval(a);
+		Value* slot = (cur_obj_locked && !strcmp(a0->name, "locked")) ? cur_obj_locked : NULL;
+		if (!slot) return vnull();
+		if (na > 0) *slot = args[0];
+		return *slot;
+	}
 	for (Node* a = n->first; a && na < 8; a = a->next) args[na++] = eval(a);
 	const char* f = n->name;
 	if (!strcmp(f, "print") || !strcmp(f, "say")) { if (na > 0 && args[0].t != V_NULL) db_add_text(to_str(args[0])); }
@@ -1721,6 +1871,31 @@ static Value eval_func(Node* n) {
 		if (fx_has(f + 1)) fx_pop(f + 1, 1);
 	}
 	else if (!strcmp(f, "clr")) fx_push("clr", na > 0 ? (int)num(args[0]) : 0);
+	else if (!strcmp(f, "_debugOnlyPrintFont") || !strcmp(f, "debugOnlyPrintFont")) {
+		// script.js printFontFunc: every character of the font, each followed by a space
+		int n = 0;
+		for (int i = 0; i < nglyphs; i++) if (glyphs[i].data) n++;
+		char* t = aalloc(n * 5 + 1);
+		if (t) {
+			char* o = t;
+			for (int c = 0; c < nglyphs; c++) {
+				if (!glyphs[c].data || c == 0) continue; // NUL cannot travel in a C string
+				if (c < 0x80) *o++ = c;
+				else if (c < 0x800) { *o++ = 0xC0 | (c >> 6); *o++ = 0x80 | (c & 63); }
+				else { *o++ = 0xE0 | (c >> 12); *o++ = 0x80 | ((c >> 6) & 63); *o++ = 0x80 | (c & 63); }
+				*o++ = ' ';
+			}
+			*o = 0;
+			db_add_text(t);
+		}
+	}
+	else if (!strcmp(f, "drwt") || !strcmp(f, "printTile") || !strcmp(f, "drws") || !strcmp(f, "printSprite")
+	         || !strcmp(f, "drwi") || !strcmp(f, "printItem")) {
+		int src = (!strcmp(f, "drwt") || !strcmp(f, "printTile")) ? DS_TILE
+		        : (!strcmp(f, "drws") || !strcmp(f, "printSprite")) ? DS_SPRITE : DS_ITEM;
+		int i = na > 0 ? find_drawing(src, to_str(args[0])) : -1;
+		if (i >= 0) db_add_drawing(src, i);
+	}
 	else if (!strcmp(f, "item")) {
 		int it = na > 0 ? find_item(to_str(args[0])) : -1;
 		if (it < 0 || player_idx < 0) return vnum(0);
@@ -1953,8 +2128,9 @@ static int hold_delay = 500, hold_repeat = 150;
 void bitsy_set_hold_timing(int delay_ms, int repeat_ms) { if (delay_ms >= 0) hold_delay = delay_ms; if (repeat_ms > 0) hold_repeat = repeat_ms; }
 
 // what happens when the current dialog closes (8.x callbacks)
-enum { CB_NONE, CB_ITEM, CB_EXIT };
-static struct { int type; int room, x, y, item; Exit* exit; } pending_cb;
+enum { CB_NONE, CB_ITEM, CB_EXIT, CB_END };
+static struct { int type; int room, x, y, item; Exit* exit; EndPlace* end; int tune; } pending_cb;
+static int is_true(Value v) { return v.t == V_BOOL && v.n != 0; } // property.locked === true
 
 static void init_room(int room);
 static void go_through_exit(int destRoom, int dx, int dy, const char* fx);
@@ -2013,7 +2189,13 @@ static void on_exit_dialog(void) {
 		if (player_idx >= 0) sprites[player_idx].inv[pending_cb.item]++;
 	} else if (t == CB_EXIT) {
 		Exit* e = pending_cb.exit;
-		go_through_exit(e->destRoom, e->dx, e->dy, e->fx);
+		if (!is_true(e->locked)) go_through_exit(e->destRoom, e->dx, e->dy, e->fx);
+	} else if (t == CB_END) {
+		// a locked ending is cancelled: back to the room, the tune starts over if it stopped
+		if (is_true(pending_cb.end->locked)) {
+			is_ending = 0;
+			if (pending_cb.tune >= 0 && !cur_tune) play_tune(pending_cb.tune);
+		}
 	}
 	if (v8) tune_paused = 0;
 }
@@ -2073,7 +2255,11 @@ static int load_world(void) {
 int bitsy_load(const char* gamedata, const char* fontdata) {
 	if (!arena) arena = malloc(arena_size);
 	if (!arena) { snprintf(err_msg, sizeof err_msg, "out of memory"); return -1; }
-	load_font(fontdata);
+	char name[64];
+	bitsy_font_name(gamedata, name, sizeof name);
+	char* own = embedded_font(gamedata, name);
+	load_font(own ? own : fontdata);
+	free(own);
 	gamedata_src = gamedata;
 	return load_world();
 }
@@ -2082,6 +2268,8 @@ static Sprite* player(void) { return player_idx >= 0 ? &sprites[player_idx] : NU
 
 static void init_room(int room) {
 	cur_room = room;
+	for (int k = 0; k < rooms[room].nexits; k++) rooms[room].exits[k].locked = vbool(0);
+	for (int k = 0; k < rooms[room].nends; k++) rooms[room].ends[k].locked = vbool(0);
 	set_palette_idx(rooms[room].palIdx);
 	if (v8) {
 		ava_idx = rooms[room].ava ? find_sprite(rooms[room].ava) : -1;
@@ -2151,13 +2339,16 @@ static void move_player(int dir) {
 	if (end) {
 		if (v8) {
 			is_narrating = 1; is_ending = 1;
+			pending_cb.type = CB_END; pending_cb.end = end;
+			pending_cb.tune = cur_tune ? (int)(cur_tune - tunes) : -1;
 			stop_tune();
-			pending_cb.type = CB_NONE;
+			cur_obj_locked = &end->locked;
 			const char* text = NULL;
 			int e = dlg_compat ? find_ending(end->id) : -1;
 			if (e >= 0) text = endings[e].text;
 			else { int d = find_dialog(end->id); if (d >= 0) { if (!dialogs[d].compiled) dialogs[d].compiled = compile(dialogs[d].text); start_dialog_node(dialogs[d].compiled); if (!dialog_active) on_exit_dialog(); } }
 			if (text) start_text(text);
+			cur_obj_locked = NULL;
 		} else {
 			int e = find_ending(end->id);
 			start_narrating(e >= 0 ? endings[e].text : "", 1);
@@ -2165,7 +2356,9 @@ static void move_player(int dir) {
 	} else if (ext) {
 		if (v8 && ext->dlg && find_dialog(ext->dlg) >= 0) {
 			pending_cb.type = CB_EXIT; pending_cb.exit = ext;
+			cur_obj_locked = &ext->locked;
 			start_dialog_id(ext->dlg);
+			cur_obj_locked = NULL;
 		} else go_through_exit(ext->destRoom, ext->dx, ext->dy, ext->fx);
 	} else if (spr >= 0) {
 		Sprite* s = &sprites[spr];
@@ -2275,32 +2468,40 @@ static const Rgb RAINBOW8[10] = { { 255, 0, 0 }, { 255, 217, 0 }, { 78, 255, 0 }
 	{ 0, 18, 255 }, { 136, 0, 255 }, { 255, 0, 242 }, { 255, 0, 138 }, { 255, 0, 61 } };
 
 static void draw_textbox(void) {
-	// layout in Bitsy canvas pixels / 2 (= 8.x textbox pixels)
-	const int boxW = 104 * 2;
-	const int boxH = (2 * 3 + ((font_h + 1) / 2) * 2 + 5) * 2;
+	// 8.x: the textbox image is 104 x h video px at text scale ts (HIREZ 2, LOREZ 1); one textbox
+	// pixel = m x m framebuffer pixels (fb = 2x video). 6.x: font pixels are 1 fb px (canvas 512 / 2).
+	const int ts = (v8 && txt_lorez) ? 1 : 2, m = 2 / ts;
+	const int relH = (font_h + ts - 1) / ts;
+	const int boxHv = 2 * 3 + relH * 2 + 5; // video px
+	const int boxW = 104 * 2, boxH = boxHv * 2;
 	int left = 12 * 2, top;
 	Sprite* p = player();
-	if (centered) top = (int)((64 - (boxH / 2) / 2.0f) * 2);
+	if (centered) top = (int)((64 - boxHv / 2.0f) * 2);
 	else if (p && p->y < 8) top = (128 - 12) * 2 - boxH;
 	else top = 12 * 2;
-	uint32_t bg = v8 ? col32(0) : 0xFF000000u;
+	uint32_t bg = 0xFF000000u; // textBackgroundIndex: always black (8.x updatePaletteWithTileColors)
 	for (int y = 0; y < boxH; y++)
 		for (int x = 0; x < boxW; x++) fb[(top + y) * BITSY_FB_W + left + x] = bg;
 	Page* pg = &pages[page_i];
 	for (int r = 0; r <= row_i && r < pg->rows; r++) {
 		int count = (r == row_i) ? char_i + 1 : pg->len[r];
 		if (count > pg->len[r]) count = pg->len[r];
-		int leftPos = 0, col = 0;
+		int leftPos = text_rtl ? 24 * 8 : 0, col = 0; // dialog.js ForEachActiveChar (RTL: from the right edge)
 		for (int c = 0; c < count; c++, col++) {
 			DChar* d = &pg->c[r][c];
-			if (d->kind != CK_GLYPH) continue;
-			const Glyph* g = glyph(d->cp);
+			int sp = dchar_spacing(d);
+			if (text_rtl) leftPos -= sp;
+			if (d->kind != CK_GLYPH && d->kind != CK_DRAWING) { if (!text_rtl) leftPos += sp; continue; }
+			// bitmap: a font glyph, or frame 0 of a tile / sprite / item drawing (8x8, no offset)
+			const Glyph* g = d->kind == CK_GLYPH ? glyph(d->cp) : NULL;
+			const Drawing* dr = d->kind == CK_DRAWING ? drawing_at(d->dsrc, d->cp) : NULL;
+			int gw = g ? g->w : 8, gh = g ? g->h : 8, gox = g ? g->ox : 0, goy = g ? g->oy : 0;
 			float ox = 0, oy = 0;
 			uint32_t color = 0xFFFFFFFFu;
 			if (d->color == COL_RBW) {
 				if (v8) {
-					float m = fmodf(effect_time / 100.0f - col * 0.5f, 10.0f); if (m < 0) m += 10;
-					Rgb rc = RAINBOW8[(int)floorf(m) % 10];
+					float md = fmodf(effect_time / 100.0f - col * 0.5f, 10.0f); if (md < 0) md += 10;
+					Rgb rc = RAINBOW8[(int)floorf(md) % 10];
 					color = rgba(rc.r, rc.g, rc.b);
 				} else {
 					int cr, cg, cb;
@@ -2308,7 +2509,7 @@ static void draw_textbox(void) {
 					color = rgba(cr, cg, cb);
 				}
 			} else if (d->color >= 0) color = col32(d->color);
-			int ctop, cleft;
+			int ctop, cleft, cm, bl, bt, bw, bh; // char origin (fb px), fb px per bitmap px, clip box
 			if (v8) {
 				if (d->fx & FX_WVY) oy += sinf((effect_time / 250.0f) - (col / 2.0f)) * 2;
 				if (d->fx & FX_SHK) {
@@ -2316,10 +2517,12 @@ static void draw_textbox(void) {
 					oy += 1.5f * sinf(t * 0.1f - col * 0.5f) * cosf(t * 0.3f - col * 0.2f) * sinf(t * 2.0f - r * 1.0f);
 					ox += 1.5f * cosf(t * 0.1f - r * 1.0f) * sinf(t * 3.0f - col * 0.7f) * cosf(t * 0.2f - col * 0.3f);
 				}
-				ctop = top + 8 + r * 4 + r * font_h + (int)floorf(oy + g->oy);
-				cleft = left + 8 + leftPos + (int)floorf(ox + g->ox);
+				// textbox px: top = 4*ts + row*2*ts + row*fontH + floor(offset.y), left = 4*ts + leftPos + floor(offset.x)
+				ctop = top + (4 * ts + r * 2 * ts + r * font_h + (int)floorf(oy + goy)) * m;
+				cleft = left + (4 * ts + leftPos + (int)floorf(ox + gox)) * m;
+				cm = m;
 			} else {
-				ox = g->ox; oy = g->oy; // canvas px
+				ox = gox; oy = goy; // canvas px
 				if (d->fx & FX_WVY) oy += sinf((effect_time / 250.0f) - (col / 2.0f)) * 4;
 				if (d->fx & FX_SHK) {
 					float t = effect_time;
@@ -2329,21 +2532,27 @@ static void draw_textbox(void) {
 				// bitsy 6: top = 4*scale + row*2*scale + row*fontH*2 + floor(oy) in canvas px (scale 4)
 				ctop = top + (16 + r * 8 + r * font_h * 2 + (int)floorf(oy)) / 2;
 				cleft = left + (16 + leftPos * 2 + (int)floorf(ox)) / 2;
+				cm = 1;
 			}
-			if (g->data)
-				for (int y = 0; y < g->h; y++)
-					for (int x = 0; x < g->w; x++) {
-						if (!g->data[y * g->w + x]) continue;
-						int px = cleft + x, py = ctop + y;
-						if (px < left || px >= left + boxW || py < top || py >= top + boxH) continue;
-						fb[py * BITSY_FB_W + px] = color;
-					}
-			leftPos += g->spacing;
+			bl = left; bt = top; bw = boxW; bh = boxH;
+			for (int y = 0; y < gh; y++)
+				for (int x = 0; x < gw; x++) {
+					int on = g ? (g->data && g->data[y * gw + x]) : (dr->frames && (dr->frames[0].rows[y] & (0x80 >> x)));
+					if (!on) continue;
+					for (int sy = 0; sy < cm; sy++)
+						for (int sx = 0; sx < cm; sx++) {
+							int px = cleft + x * cm + sx, py = ctop + y * cm + sy;
+							if (px < bl || px >= bl + bw || py < bt || py >= bt + bh) continue;
+							fb[py * BITSY_FB_W + px] = color;
+						}
+				}
+			if (!text_rtl) leftPos += sp;
 		}
 	}
 	if (ready_to_continue) {
 		static const uint8_t arrow[3][5] = { { 1, 1, 1, 1, 1 }, { 0, 1, 1, 1, 0 }, { 0, 0, 1, 0, 0 } };
-		int at = top + boxH - 5 * 2, al = left + boxW - 9 * 2;
+		// DrawNextArrow: (h - 5, w - 9) video px, RTL hack: 4 video px from the left
+		int at = top + boxH - 5 * 2, al = text_rtl ? left + 4 * 2 : left + boxW - 9 * 2;
 		for (int y = 0; y < 3; y++)
 			for (int x = 0; x < 5; x++)
 				if (arrow[y][x])

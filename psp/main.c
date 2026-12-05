@@ -413,15 +413,18 @@ int main(int argc, char* argv[]) {
 	snprintf(path, sizeof path, "%s/game.bitsy", dir);
 	char* game = slurp(path);
 	if (!game) fatal(shared ? "game.bitsy not found in the game folder" : "game.bitsy not found next to EBOOT.PBP");
+	char fname[64];
+	int own_font = bitsy_font_name(game, fname, sizeof fname); // DEFAULT_FONT (FONT block in the data: used as is)
 	snprintf(path, sizeof path, "%s/font.txt", dir);
 	char* font = slurp(path);
 	if (!font && shared) {
-		// the player's bundled font (the PC app ships Bitsy's ascii_small as fonts/ascii_small.txt)
-		snprintf(path, sizeof path, "%s/fonts/ascii_small.txt", own_dir);
+		// the player's bundled fonts (the PC app ships Bitsy's fonts as fonts/<name>.txt)
+		snprintf(path, sizeof path, "%s/fonts/%s.txt", own_dir, fname);
 		font = slurp(path);
+		if (!font) { snprintf(path, sizeof path, "%s/fonts/ascii_small.txt", own_dir); font = slurp(path); }
 		if (!font) { snprintf(path, sizeof path, "%s/font.txt", own_dir); font = slurp(path); }
 	}
-	if (!font) fatal(shared ? "font.txt not found in the game folder or next to the player" : "font.txt not found next to EBOOT.PBP");
+	if (!font && !own_font) fatal(shared ? "font.txt not found in the game folder or next to the player" : "font.txt not found next to EBOOT.PBP");
 	if (bitsy_load(game, font) < 0) fatal(bitsy_error());
 	lr_milestone("game_loaded");
 

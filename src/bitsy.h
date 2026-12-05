@@ -16,7 +16,11 @@ enum {
 
 // Loads the game (Bitsy game data text) and the font (Bitsy FONT format text). Both strings must
 // stay valid while the game runs. Returns 0 on success, otherwise an error message is in bitsy_error().
+// A FONT block in the game data named by DEFAULT_FONT wins over fontdata (which may then be NULL).
 int bitsy_load(const char* gamedata, const char* fontdata);
+// DEFAULT_FONT of the game data ("ascii_small" when absent): front ends look for fonts/<name>.txt.
+// Returns 1 when the game data carries that font itself (a FONT block).
+int bitsy_font_name(const char* gamedata, char* out, int n);
 const char* bitsy_error(void);
 // dt in milliseconds; held = buttons held now; pressed = buttons newly pressed this frame
 void bitsy_update(int dt_ms, unsigned held, unsigned pressed);

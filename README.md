@@ -23,13 +23,17 @@ Native PSP player for Bitsy games (C, pspsdk + sceGu, no SDL). Supports Bitsy 6.
 
 - `src/bitsy.c` core: world parser, movement, items, exits (+ exit dialogs, transition effects),
   endings, dialog script (6.x and 8.x parsers; `{pg}` `{exit}` `{end}` `{pal}` `{ava}` `{tune}` `{blip}`,
-  closing effect tags, `{clr n}`), dialog box, tune + blip sound player and a 2-channel pulse synth.
+  closing effect tags, `{clr n}`, drawings in text `{drwt}` `{drws}` `{drwi}` / 6.x `{printTile}`
+  `{printSprite}` `{printItem}`, `{property locked}` on exit and ending dialogs), `FONT` / `DEFAULT_FONT`
+  custom fonts, `TEXT_DIRECTION RTL` (with Bitsy's Arabic shaping), the LOREZ text mode
+  (`! TXT_MODE 1`), dialog box, tune + blip sound player and a 2-channel pulse synth.
   Renders 256x256.
 - `psp/main.c` PSP front end (writes `bitsy.log`: audio status/underruns every 30 s);
   `psp/audio.c`: decoder thread streams optional `music.mp3` through sceMp3 into a 2 s PCM ring, output
   thread (above the game) mixes the Bitsy synth on top and feeds the SRC channel in 2048-frame blocks.
 - Start modes: standalone (game files next to the EBOOT) or the PSPURP launch protocol: argv[1] = game
-  folder (`game.bitsy`, `font.txt` else the player's `fonts/ascii_small.txt`, `music.mp3`, `psp.ini` else
+  folder (`game.bitsy`, `font.txt` else the player's `fonts/<DEFAULT_FONT>.txt` or `fonts/ascii_small.txt`
+  (a `FONT` block in the game data needs no file), `music.mp3`, `psp.ini` else
   the player's, `bitsy.log` written there), argv[2] = EBOOT to chain-load on quit (`psp/psp_exec.c`,
   kernel_functions.prx; "none" = XMB). Quit = HOME or L + R + Start.
   `tools/chaintest/` is a launcher stand-in for testing that chain (see its README).
@@ -74,8 +78,11 @@ tested binary and installs it on the Memory Stick.
 - Bitsy is a big family of hand-edited HTML exports and hacks: games that rely on JavaScript hacks (not the
   Bitsy data) will not behave as in the browser.
 
-Missing: drawings inside text (`{drwt}` ...), `{property}`/locked exits and endings, sprite walking
-paths, right-to-left text, LOREZ text mode, custom fonts in the game data are untested.
+- Feature test games in `test/` (`feat8.bitsy`, `feat8-lorez.bitsy`, `feat6.bitsy`, `font8.bitsy`): drawings in
+  text, locked exits/endings, LOREZ, a custom 8x10 font with CHAR_SIZE/OFFSET/SPACING, RTL + Arabic shaping.
+
+Sprite `walkingPath` (6.x `moveSprites`) is not ported: the 6.x engine never fills it (left over from an old
+click-to-walk feature), so no game data can drive it.
 
 ## Building
 
