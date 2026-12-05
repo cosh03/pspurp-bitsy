@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <malloc.h>
 #include "lastrun.h"
+#include "pspurp_cardlock.h"
 
 static char lr_path[300];
 static long lr_size;
@@ -40,13 +41,13 @@ static void lr_unlock(void) { if (lr_sema >= 0) sceKernelSignalSema(lr_sema, 1);
 static SceUID lr_io_sema = -1;
 __attribute__((constructor)) static void lr_io_init(void) { lr_io_sema = sceKernelCreateSema("cardlog", 0, 1, 1, NULL); }
 int lr_card_ok(void);
-int lr_io_lock(void) {
+int lr_io_lock(void) {   /* then the shared PSPURP card lock (pspurp_cardlock.c), 1 s too; same thread unlocks */
 	if (!lr_card_ok()) return 0;   /* asleep / below the memory floor: the write is dropped */
-	if (lr_io_sema < 0) return 1;
-	SceUInt to = 1000000;
-	return sceKernelWaitSema(lr_io_sema, 1, &to) >= 0;
+	if (lr_io_sema >= 0) { SceUInt to = 1000000; if (sceKernelWaitSema(lr_io_sema, 1, &to) < 0) return 0; }
+	if (!pcl_lock(1000)) { if (lr_io_sema >= 0) sceKernelSignalSema(lr_io_sema, 1); return 0; }
+	return 1;
 }
-void lr_io_unlock(void) { if (lr_io_sema >= 0) sceKernelSignalSema(lr_io_sema, 1); }
+void lr_io_unlock(void) { pcl_unlock(); if (lr_io_sema >= 0) sceKernelSignalSema(lr_io_sema, 1); }
 #define LR_IO_SEMA lr_io_sema
 /* ---- card-write safety (HW 2026-12-04; same rules as renpy-study proto/psp/lastrun.c) ----
  * (b) Sleep: a card write that runs across a suspend + wake left the card's whole free space as one lost cluster
@@ -127,9 +128,17 @@ int lr_card_begin(const char *who, unsigned timeout_us) {
 	if (!lr_take(LR_IO_SEMA, timeout_us)) { lr_tty("card write deferred: ", who, " (lock busy)"); return 0; }
 	if (!lr_take(lr_sema, timeout_us)) { lr_give(LR_IO_SEMA); lr_tty("card write deferred: ", who, " (lock busy)"); return 0; }
 	if (lr_susp) { lr_give(lr_sema); lr_give(LR_IO_SEMA); return 0; }   /* the power callback came in between */
+	/* the PSPURP card lock (pspurp_cardlock.c): shared with the HOME menu plugin, the launcher and pspurp-link (a
+	 * local one without the plugin). Taken last, after the local locks; it waits while the menu is open / asleep. */
+	if (!pcl_lock((int)(timeout_us / 1000))) {
+		lr_give(lr_sema); lr_give(LR_IO_SEMA);
+		lr_tty("card write deferred: ", who, " (card lock busy)");
+		return 0;
+	}
+	if (lr_susp) { pcl_unlock(); lr_give(lr_sema); lr_give(LR_IO_SEMA); return 0; }
 	return 1;
 }
-void lr_card_end(void) { lr_give(lr_sema); lr_give(LR_IO_SEMA); }
+void lr_card_end(void) { pcl_unlock(); lr_give(lr_sema); lr_give(LR_IO_SEMA); }
 
 unsigned lr_tenths(void) {
 	if (!lr_on) return 0;
@@ -142,12 +151,17 @@ static void lr_write(const char *s, int n) {   /* caller holds the lock */
 		if (!(lr_low_lines++ & 15)) lr_tty("card off (low memory or asleep): log line(s) not written: ", s, NULL);
 		return;
 	}
+	if (!pcl_lock(1000)) {   /* the shared card lock (never taken in the power callback) */
+		lr_tty("card lock busy 1 s: log line not written: ", s, NULL);
+		return;
+	}
 	SceUID fd = sceIoOpen(lr_path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
 	if (fd >= 0) {
 		sceIoLseek32(fd, 0, PSP_SEEK_END);
 		sceIoWrite(fd, s, n);
 		sceIoClose(fd);
 	}
+	pcl_unlock();
 	lr_size += n;
 }
 
@@ -215,6 +229,7 @@ void lr_start(const char *path, const char *player, const char *version, const c
 	gmtime_r(&t, &tm);
 	lr_printf("start", "%04d-%02d-%02d %02d:%02d:%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour,
 	          tm.tm_min, tm.tm_sec);
+	lr_line("note", pcl_linked() ? "card lock: shared with the HOME menu" : "card lock: local (no menu plugin)");
 }
 
 void lr_milestone(const char *name) {
