@@ -1,6 +1,6 @@
 # Bitsy player for the PSP (pspdev toolchain: export PSPDEV, PATH=$PSPDEV/bin:$PATH; then make)
 TARGET = bitsy
-OBJS = src/bitsy.o psp/main.o psp/audio.o psp/psp_exec.o psp/lastrun.o psp/pspurp_flip.o psp/pspurp_controls.o psp/pspurp_cardlock.o
+OBJS = src/bitsy.o psp/main.o psp/audio.o psp/psp_exec.o psp/lastrun.o psp/rtc_time.o psp/pspurp_flip.o psp/pspurp_controls.o psp/pspurp_cardlock.o
 
 OPT ?= -O2 -g
 VERSION ?= dev
@@ -25,7 +25,7 @@ LDFLAGS = -Wl,-u,sceKernelCreateLwMutex,-u,sceKernelDeleteLwMutex,-u,sceKernelLo
           -Wl,-u,sceUtilityGetSystemParamInt \
           -Wl,--wrap=exit,--wrap=abort \
           -Wl,--wrap=sceIoOpen,--wrap=sceIoClose,--wrap=sceIoWrite,--wrap=sceIoRemove,--wrap=sceIoRename,--wrap=sceIoMkdir,--wrap=sceIoRmdir
-LIBS = -lpspgu -lpspctrl -lpsppower -lpspdebug -lpspmp3 -lpsputility -lpspaudio -lm
+LIBS = -lpspgu -lpspctrl -lpsppower -lpspdebug -lpspmp3 -lpsputility -lpspaudio -lpsprtc -lm
 
 EXTRA_TARGETS = EBOOT.PBP
 PSP_EBOOT_TITLE ?= In the Pines
